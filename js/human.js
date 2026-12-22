@@ -125,10 +125,12 @@ async function loadAnimSet(base) {
         const z0 = p32[c.pOff + pi * 3 + 2];
         for (let f = 0; f < c.frames; f++) {
           const o = c.pOff + (f * np + pi) * 3;
-          // Op de plek houden: horizontale verschuiving van de wortel eruit.
-          vals[f * 3] = bone === 'Bip01' ? x0 : p32[o];
+          // c.wortel (tools/blender): de heupen bewegen boven voeten die vast op de vloer staan. Die
+          // beweging dus houden, anders glijden de voeten. Bij de rest: horizontaal op de plek.
+          const fixed = bone === 'Bip01' && !c.wortel;
+          vals[f * 3] = fixed ? x0 : p32[o];
           vals[f * 3 + 1] = p32[o + 1];
-          vals[f * 3 + 2] = bone === 'Bip01' ? z0 : p32[o + 2];
+          vals[f * 3 + 2] = fixed ? z0 : p32[o + 2];
           if (motion && bone === 'Bip01') {
             motion.x[f] = (p32[o] - x0) * 0.01;
             motion.z[f] = (p32[o + 2] - z0) * 0.01;
@@ -138,6 +140,9 @@ async function loadAnimSet(base) {
       });
       clips[c.name] = new THREE.AnimationClip(c.name, c.duration, tracks);
       if (motion) clips[c.name].motion = motion;
+      clips[c.name].tempo = c.tempo; // loopsnelheid (m/s) waarbij de voeten niet glijden
+      clips[c.name].stand = header.stand; // plaats (cm) en stand van de voeten als iemand gewoon staat
+      clips[c.name].draai = c.draai; // idem voor draaien op de plek (rad/s, + = naar links)
     }
     return clips;
   })();
@@ -199,7 +204,7 @@ const KEEP = {
 // Houdingen met praatloops waarin de hand soms tot naast het hoofd komt (zie de handbegrenzing).
 const HAND_CAP_POSES = new Set(['armsOut', 'shout', 'firm']);
 const POSE_CLIPS = {
-  relaxed: ['idle', 'breathe'],
+  relaxed: ['idleShift', 'idle', 'breathe'],
   angry: ['listenAngry', 'idleAngry'],
   armsOut: ['talkAngry', 'talkExcited'],
   shout: ['talkAngry2', 'talkAngry'],
@@ -477,6 +482,7 @@ export class Human {
     const B = (name) => obj.getObjectByName(name);
     this.bones = {
       root: B('Bip01'),
+      bip: B('Bip01'),
       pelvis: B('Bip01_Pelvis'),
       spine1: B('Bip01_Spine1'),
       spine2: B('Bip01_Spine2'),
@@ -971,14 +977,23 @@ export class Human {
     if (this.forced) return [this.forced.name, this.forced.ts];
     if (this.seat > 0.5) return [this.sitClip, 1];
     if (moving) {
-      const fast = this.walkSpeed > 1.45 && this.actions.walkFast;
+      const tempo = (n) => this.actions[n]?.getClip().tempo;
+      const fast = tempo('walkFast') && this.walkSpeed > Math.sqrt(tempo('walk') * tempo('walkFast'));
       const name = fast ? 'walkFast' : 'walk';
-      const natural = fast ? 1.65 : 1.25;
+      const natural = tempo(name) || 1.25;
       // Stappen in het tempo van de echte snelheid (ook bij op gang komen en afremmen), anders glijden de voeten.
       const v = Math.max(this.curSpeed || 0, 0.25);
       return [name, THREE.MathUtils.clamp(v / natural, 0.3, 1.5)];
     }
-    if (this.turning) return ['walk', 0.55];
+    // Op de plek draaien: pasjes in het tempo van de draai, zodat de voet die staat ook blijft staan.
+    if (this.turning) {
+      const name = this.turnSign > 0 ? 'turnL' : 'turnR';
+      const a = this.actions[name];
+      if (a) return [name, THREE.MathUtils.clamp(this.yawRate / Math.abs(a.getClip().draai), 0.45, 1.8)];
+      return ['walk', 0.55];
+    }
+    // Voeten op een sport of ligger: geen gewicht verplaatsen in de animatie, dat regelt het klimmen.
+    if (this.handPose === 'relaxed' && (this.feet.l.on || this.feet.r.on) && this.actions.idle) return ['idle', 1];
     // Wijzen: presentatiegebaar als basis, arm wordt daarna met IK gericht.
     const options = POSE_CLIPS[this.handPose] || POSE_CLIPS.relaxed;
     const name = options.find((n) => this.actions[n]) || 'idle';
@@ -1066,9 +1081,11 @@ export class Human {
     if (!moving && this.seat < 0.5 && !this.lockYaw && yawRate > 0.45) this.turnHold = 0.3;
     else this.turnHold = Math.max(0, (this.turnHold || 0) - dt);
     this.turning = !moving && this.turnHold > 0;
+    this.yawRate = yawRate;
+    if (yawRate > 0.45) this.turnSign = Math.sign(dy);
 
     const [clip, ts] = this._chooseClip(moving);
-    this._play(clip, moving || this.turning ? 0.45 : this.forced ? this.forced.fade : 0.95, ts);
+    this._play(clip, moving ? 0.45 : this.turning ? 0.25 : this.forced ? this.forced.fade : 0.95, ts);
     this.model.position.y = this.seat > 0.5 ? this.seatOffset * this.seat * 100 * 0.01 : 0;
     this._fades(dt);
     // De mixer schrijft een bot alleen als de animatiewaarde verandert. Blijft die gelijk (twee
@@ -1080,8 +1097,14 @@ export class Human {
     if (!this._animQ) this._animQ = this._allBones.map((b) => b.quaternion.clone());
     else for (let i = 0; i < this._allBones.length; i++) this._animQ[i].copy(this._allBones[i].quaternion);
     this._rootMotion();
+    // Staan de voeten vast op een punt (klimmen), dan blijven de heupen recht boven dat punt.
+    const pin = THREE.MathUtils.clamp(Math.max(this.feet.l.w.x, this.feet.r.w.x), 0, 1);
+    const bip = this.bones.bip.position;
+    this.model.position.x = -bip.x * 0.01 * pin;
+    this.model.position.z = -bip.z * 0.01 * pin;
     this.root.updateMatrixWorld(true);
     this._hipsBend(dt); // bekken kantelen (klimmen)
+    this._settle(dt, clip); // aansluitpasje na lopen of draaien
     this._legs(dt); // voeten op een sport of ligger
 
     // Procedurele lagen bovenop de animatie.
@@ -1386,7 +1409,9 @@ export class Human {
   // ------------------------------------------------------------------
   _fidgetFree() {
     return !LIFE.quiet && this.fidgetOK && !this.speech && !this.talk && !this.path.length && !this.turning && !this.forced &&
-      !this.armPose && !this.aim.l && !this.aim.r && !this.jabs.length && this.armPoseW < 0.05;
+      !this.armPose && !this.aim.l && !this.aim.r && !this.jabs.length && this.armPoseW < 0.05 &&
+      // Gebaart de animatie zelf al met de armen, dan niet: de arm kon dan in een beeld omklappen.
+      !/^(talk|present)/.test(this.current?.getClip().name || '');
   }
 
   _fidgets(dt) {
@@ -1729,6 +1754,58 @@ export class Human {
   // roll = bekken scheef (+ = linkerheup omlaag). De rug buigt een deel terug, zodat de borst
   // rustiger blijft dan het bekken. Alleen met vastgezette voeten (pinFoot) zinvol: de benen
   // worden daarna met IK opnieuw naar de voeten gezet.
+  // Na lopen of draaien komen de voeten met een pasje op hun plek, in plaats van erheen te glijden:
+  // de voet die los is (of het verst weg) eerst, daarna de andere. De voet die staat, blijft staan.
+  _settle(dt, clip) {
+    const stepping = /^(walk|turn)/.test(clip);
+    const stand = this.actions[clip]?.getClip().stand;
+    const free = this.seat > 0.5 || this.feet.l.on || this.feet.r.on || this.forced || !stand;
+    if (this._stepping && !stepping && !free) {
+      const want = (s) => this.root.localToWorld(new THREE.Vector3().fromArray(stand[s]).multiplyScalar(0.01));
+      const far = (s) => this._ankle[s].distanceTo(want(s)) + Math.max(0, this._ankle[s].y - want(s).y) * 2;
+      const first = far('l') > far('r') ? 'l' : 'r';
+      this._st = { t: 0, first, w: 1, from: { l: this._ankle.l.clone(), r: this._ankle.r.clone() }, rot: { l: this._footQ.l.clone(), r: this._footQ.r.clone() }, stand };
+    }
+    this._stepping = stepping && !free;
+    const st = this._st;
+    if (st) {
+      st.t += dt;
+      // Klaar als de overvloeiing naar de sta-animatie klaar is; anders (weer lopen) snel loslaten.
+      if (stepping || free) st.w -= dt / 0.15;
+      if (st.w <= 0 || st.t > 1.15) this._st = null;
+      else {
+        this._bodyAxes();
+        for (const s of ['l', 'r']) {
+          const a = st.from[s];
+          this.root.localToWorld(_ikPole.fromArray(st.stand[s]).multiplyScalar(0.01));
+          const b = (st.to ||= { l: new THREE.Vector3(), r: new THREE.Vector3() })[s].copy(_ikPole);
+          const x = THREE.MathUtils.clamp((st.t - (s === st.first ? 0 : 0.3)) / 0.34, 0, 1);
+          const d = Math.hypot(a.x - b.x, a.z - b.z);
+          b.lerpVectors(a, b, minJerk(x));
+          b.y += Math.sin(Math.PI * x) * Math.min(0.05, d * 0.2);
+          const L = this.bones.leg[s];
+          // De voet houdt zijn stand tot hij loskomt en draait pas in de lucht naar de nieuwe stand.
+          _qF.fromArray(st.stand[s], 3).premultiply(this.root.getWorldQuaternion(_q4));
+          _q4.copy(st.rot[s]).slerp(_qF, minJerk(x * 1.25));
+          _qF.copy(_q4);
+          _ikPole.copy(_bz).addScaledVector(_bx, s === 'l' ? 0.15 : -0.15);
+          this._ikChain(L, this.thighLen, this.calfLen, b, _ikPole, st.w);
+          L.foot.parent.getWorldQuaternion(_q3);
+          L.foot.quaternion.slerp(_q3.invert().multiply(_qF), st.w);
+          L.foot.updateMatrixWorld(true);
+        }
+      }
+    }
+    if (this._stepping) {
+      this._ankle ||= { l: new THREE.Vector3(), r: new THREE.Vector3() };
+      this._footQ ||= { l: new THREE.Quaternion(), r: new THREE.Quaternion() };
+      for (const s of ['l', 'r']) {
+        this.bones.leg[s].foot.getWorldPosition(this._ankle[s]);
+        this.bones.leg[s].foot.getWorldQuaternion(this._footQ[s]);
+      }
+    }
+  }
+
   _hipsBend(dt) {
     const st = (this._hipsS ||= { p: sp0(), r: sp0() });
     const p = spring(st.p, this.hips.pitch, 4.5, 1, dt);
@@ -1909,7 +1986,8 @@ export class Human {
       const s = f.side;
       const k = s === 'l' ? 1 : -1;
       this._shoulders(s === 'l' ? 0.03 * f.w : 0, s === 'r' ? 0.03 * f.w : 0, s === 'l' ? 0.03 * f.w : 0, s === 'r' ? 0.03 * f.w : 0);
-      this._ik(s, f.target, f.pole(_ikPole), f.w);
+      this._ik(s, f.target, this._easePole(f, s, f.pole(_ikPole), dt), f.w);
+      this._easeArm(f, s, dt);
       if (f.ori && this.bones.arm[s].handAxis) {
         const a = this.bones.arm[s];
         f.ori(_f, _r);
@@ -1984,6 +2062,50 @@ export class Human {
       hand.quaternion.copy(_q3.invert().multiply(_q));
       hand.updateMatrixWorld(true);
     }
+  }
+
+  // De elleboog draait rustig om de lijn schouder-hand. Zonder dit klapte hij in één beeld om als die
+  // lijn (bijna) in de richting van de elleboog kwam te liggen, bijvoorbeeld bij nek wrijven.
+  _easePole(f, s, pole, dt) {
+    const D = this.bones.arm[s].up.getWorldPosition(_v).sub(f.target).normalize().negate();
+    const flat = (v) => v.addScaledVector(D, -v.dot(D)).normalize();
+    flat(pole);
+    const inv = _q2.copy(this.root.getWorldQuaternion(_q)).invert();
+    if (f.elbow) {
+      const p = flat(_v2.copy(f.elbow).applyQuaternion(_q));
+      const ang = Math.atan2(_v3.crossVectors(p, pole).dot(D), p.dot(pole));
+      const step = THREE.MathUtils.clamp(ang * (1 - Math.exp(-10 * dt)), -5 * dt, 5 * dt);
+      pole.copy(p).applyAxisAngle(D, step);
+    }
+    (f.elbow ||= new THREE.Vector3()).copy(pole).applyQuaternion(inv);
+    return pole;
+  }
+
+  // Arm bij een eigen handeling: nooit sneller dan een mens hem draait (bovenarm ~7, onderarm
+  // ~10 rad/s). Beweegt de bovenarm nog, dan richt de onderarm zich opnieuw op het doel.
+  _easeArm(f, s, dt) {
+    const a = this.bones.arm[s];
+    if (this._limitTurn(a.up, (f.upper ||= new THREE.Quaternion(0, 0, 0, 0)), 7 * dt)) {
+      a.fore.getWorldPosition(_v4);
+      this._pointBone(a.fore, a.foreAxis, _v5.copy(f.target).sub(_v4).normalize(), f.w);
+      a.fore.updateMatrixWorld(true);
+    }
+    this._limitTurn(a.fore, (f.lower ||= new THREE.Quaternion(0, 0, 0, 0)), 10 * dt);
+  }
+
+  // Laat een bot hooguit `max` radialen draaien t.o.v. vorig beeld (prev: stand in het lichaam).
+  _limitTurn(bone, prev, max) {
+    this.root.getWorldQuaternion(_qRoot);
+    bone.getWorldQuaternion(_qF).premultiply(_q4.copy(_qRoot).invert());
+    if (prev.lengthSq() < 0.5 || prev.angleTo(_qF) <= max) {
+      prev.copy(_qF);
+      return false;
+    }
+    prev.rotateTowards(_qF, max);
+    bone.parent.getWorldQuaternion(_q3);
+    bone.quaternion.copy(_q3.invert().multiply(_qR2.copy(_qRoot).multiply(prev)));
+    bone.updateMatrixWorld(true);
+    return true;
   }
 
   // Draait een bot zodat zowel `axis` naar `dir` als (zo goed als kan) `side` naar `sideDir` wijst.

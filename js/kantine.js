@@ -412,7 +412,7 @@ async function standUp(id, p, name) {
   const chair = canteen.chairs[name];
   p.lockYaw = true;
   p.seat = 0;
-  const dur = p.playForced('standUp', 1.25, false, 0.25);
+  const dur = p.playForced('standUpChair', 1.25, false, 0.25);
   if (audio.ready) audio.scrape(p.panner, 0.4, 0.3);
   const c0 = chair.position.clone();
   const c1 = seatPoint(SEATS[name], 0, -0.52);

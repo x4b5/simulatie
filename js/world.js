@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { tileNoise, dataTexture, relief, roomReflection, mergeStatic } from './gfx.js';
 
 // Het magazijn. Coördinaten in meters.
 // Hoofdgang (heftrucks) loopt langs z, tussen x = -4.8 en x = 7.4.
@@ -16,6 +17,10 @@ export const LAYOUT = {
   office: new THREE.Vector3(14, 1.6, -19),
   walkwayPoint: new THREE.Vector3(-6.1, 1.0, -4),
 };
+
+// De hal als doos, voor de spiegeling in de vloer (wanden, en de lampen als plafond).
+export const HALL_PROBE = new THREE.Vector3(1.5, 1.8, -5);
+const HALL_BOX = { pos: HALL_PROBE, min: new THREE.Vector3(-12.5, 0, -22), max: new THREE.Vector3(20.5, 9, 18) };
 
 const rand = mulberry32(7);
 
@@ -126,53 +131,80 @@ export function buildWorld(scene, renderer) {
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
   // ---------- Vloer ----------
-  const concrete = canvas(1024, 1024, (g, w, h) => {
-    g.fillStyle = '#7f8487';
-    g.fillRect(0, 0, w, h);
-    const img = g.getImageData(0, 0, w, h);
+  // Gepolijst beton: wolkige kleur, fijne korrel, haarscheurtjes, bandensporen en zaagnaden. Waar
+  // het beton gladgereden is spiegelt het sterker (ruwheidskaart).
+  const FS = 1024;
+  const cloud = tileNoise(FS, 4, 6, rand);
+  const concrete = canvas(FS, FS, (g, w, h) => {
+    const img = g.createImageData(w, h);
     const d = img.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const n = (rand() - 0.5) * 16;
-      d[i] += n;
-      d[i + 1] += n;
-      d[i + 2] += n + 1;
+    for (let i = 0; i < w * h; i++) {
+      const v = 128 + (cloud[i] - 0.5) * 74 + (rand() - 0.5) * 15;
+      d[i * 4] = v;
+      d[i * 4 + 1] = v + 2;
+      d[i * 4 + 2] = v + 3;
+      d[i * 4 + 3] = 255;
     }
     g.putImageData(img, 0, 0);
-    for (let i = 0; i < 70; i++) {
-      const r = 30 + rand() * 160;
-      const grd = g.createRadialGradient(0, 0, 0, 0, 0, r);
-      const a = 0.03 + rand() * 0.05;
-      const dark = rand() > 0.35;
-      grd.addColorStop(0, dark ? `rgba(40,42,44,${a})` : `rgba(210,212,214,${a})`);
-      grd.addColorStop(1, 'rgba(0,0,0,0)');
+    // Vlekken.
+    for (let i = 0; i < 26; i++) {
+      const r = 8 + rand() * 46;
+      const grd = g.createRadialGradient(0, 0, r * 0.2, 0, 0, r);
+      grd.addColorStop(0, `rgba(48,46,44,${0.05 + rand() * 0.12})`);
+      grd.addColorStop(1, 'rgba(48,46,44,0)');
       g.save();
       g.translate(rand() * w, rand() * h);
-      g.scale(1, 0.4 + rand());
+      g.scale(1, 0.5 + rand());
       g.fillStyle = grd;
       g.beginPath();
       g.arc(0, 0, r, 0, Math.PI * 2);
       g.fill();
       g.restore();
     }
-    // Bandensporen.
-    g.strokeStyle = 'rgba(30,30,32,0.08)';
-    for (let i = 0; i < 18; i++) {
-      g.lineWidth = 6 + rand() * 8;
-      g.beginPath();
+    // Bandensporen: twee dunne, zachte strepen naast elkaar.
+    for (let i = 0; i < 11; i++) {
       const x = rand() * w;
-      g.moveTo(x, 0);
-      g.bezierCurveTo(x + (rand() - 0.5) * 300, h * 0.3, x + (rand() - 0.5) * 300, h * 0.7, x + (rand() - 0.5) * 200, h);
+      const dx = [0, 0, 0].map(() => (rand() - 0.5) * 260);
+      g.strokeStyle = `rgba(28,28,30,${0.04 + rand() * 0.07})`;
+      for (const o of [0, 26]) {
+        g.lineWidth = 9;
+        g.beginPath();
+        g.moveTo(x + o, 0);
+        g.bezierCurveTo(x + o + dx[0], h * 0.3, x + o + dx[1], h * 0.7, x + o + dx[2], h);
+        g.stroke();
+      }
+    }
+    // Haarscheurtjes.
+    g.strokeStyle = 'rgba(40,40,42,0.28)';
+    g.lineWidth = 0.9;
+    for (let i = 0; i < 7; i++) {
+      let x = rand() * w;
+      let y = rand() * h;
+      let a = rand() * Math.PI * 2;
+      g.beginPath();
+      g.moveTo(x, y);
+      for (let k = 0; k < 26; k++) {
+        a += (rand() - 0.5) * 0.9;
+        x += Math.cos(a) * 9;
+        y += Math.sin(a) * 9;
+        g.lineTo(x, y);
+      }
       g.stroke();
     }
-    // Dilatatievoegen.
-    g.strokeStyle = 'rgba(50,52,55,0.45)';
+    // Zaagnaden.
+    g.strokeStyle = 'rgba(38,40,43,0.75)';
     g.lineWidth = 3;
     g.strokeRect(0, 0, w, h);
   });
-  concrete.wrapS = concrete.wrapT = THREE.RepeatWrapping;
-  concrete.repeat.set(9, 9);
-  concrete.anisotropy = maxAniso;
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), std(0xffffff, 0.62, { map: concrete, metalness: 0.02 }));
+  const shine = tileNoise(256, 4, 5, rand);
+  const floorRough = dataTexture(256, (i) => 0.24 + (shine[i] - 0.5) * 0.8);
+  for (const t of [concrete, floorRough]) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(9, 9);
+    t.anisotropy = maxAniso;
+  }
+  const mFloor = roomReflection(std(0xffffff, 1, { map: concrete, roughnessMap: floorRough, envMapIntensity: 1 }), HALL_BOX);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), mFloor);
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(4, 0, -6);
   floor.receiveShadow = true;
@@ -182,8 +214,11 @@ export function buildWorld(scene, renderer) {
   const [wx0, wx1] = LAYOUT.walkwayX;
   const walkW = wx1 - wx0;
   const walkCx = (wx0 + wx1) / 2;
-  const walkTex = canvas(256, 512, (g, w, h) => {
-    g.fillStyle = '#2f8a4c';
+  const walkTex = canvas(512, 1024, (g, w, h) => {
+    g.scale(2, 2);
+    w /= 2;
+    h /= 2;
+    g.fillStyle = '#2d7f47';
     g.fillRect(0, 0, w, h);
     g.fillStyle = 'rgba(255,255,255,0.05)';
     for (let i = 0; i < 400; i++) g.fillRect(rand() * w, rand() * h, 2, 2);
@@ -191,6 +226,12 @@ export function buildWorld(scene, renderer) {
     g.fillRect(0, 0, 14, h);
     g.fillRect(w - 14, 0, 14, h);
     pedestrianIcon(g, w / 2, h * 0.5, 2.0, 'rgba(244,244,239,0.95)');
+    // Slijtage: vegen en plekjes waar het beton door de verf komt.
+    for (let i = 0; i < 260; i++) {
+      g.fillStyle = `rgba(118,124,122,${0.05 + rand() * 0.22})`;
+      const x = w / 2 + (rand() + rand() - 1) * w * 0.5;
+      g.fillRect(x, rand() * h, 1 + rand() * 3, 2 + rand() * 26);
+    }
   });
   walkTex.wrapS = THREE.ClampToEdgeWrapping;
   walkTex.wrapT = THREE.RepeatWrapping;
@@ -304,67 +345,69 @@ export function buildWorld(scene, renderer) {
   }
 
   // ---------- Gebouw ----------
-  const wallTex = canvas(256, 256, (g, w, h) => {
-    g.fillStyle = '#aeb4ba';
-    g.fillRect(0, 0, w, h);
-    for (let x = 0; x < w; x += 16) {
-      g.fillStyle = 'rgba(0,0,0,0.07)';
-      g.fillRect(x, 0, 4, h);
-      g.fillStyle = 'rgba(255,255,255,0.08)';
-      g.fillRect(x + 6, 0, 3, h);
-    }
-  });
-  wallTex.wrapS = wallTex.wrapT = THREE.RepeatWrapping;
-  const plinth = std(0x3b3f45, 0.8);
   const BZ = LAYOUT.backWallZ;
   const walls = [
-    { w: 34, h: 10, x: 4, z: BZ, ry: 0 },
-    { w: 40, h: 10, x: -12.5, z: -2, ry: Math.PI / 2 },
-    { w: 40, h: 10, x: 20.5, z: -2, ry: -Math.PI / 2 },
+    { w: 33, x: 4, z: BZ, ry: 0 },
+    { w: 40, x: -12.5, z: -2, ry: Math.PI / 2 },
+    { w: 40, x: 20.5, z: -2, ry: -Math.PI / 2 },
+    { w: 33, x: 4, z: 18, ry: Math.PI },
   ];
-  for (const wd of walls) {
-    const t = wallTex.clone();
-    t.needsUpdate = true;
-    t.repeat.set(wd.w / 4, wd.h / 4);
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(wd.w, wd.h), std(0xffffff, 0.85, { map: t }));
-    m.position.set(wd.x, wd.h / 2, wd.z);
-    m.rotation.y = wd.ry;
-    m.receiveShadow = true;
-    world.add(m);
-    const p = new THREE.Mesh(new THREE.PlaneGeometry(wd.w, 1.0), plinth);
-    p.position.set(wd.x, 0.5, wd.z);
-    p.rotation.y = wd.ry;
-    p.position.add(new THREE.Vector3(Math.sin(wd.ry), 0, Math.cos(wd.ry)).multiplyScalar(0.01));
-    world.add(p);
+  for (const wd of walls) hallWall(world, wd);
+  // Stalen kolommen langs de zijwanden, onder de spanten.
+  const cols = [];
+  for (const x of [-12.32, 20.32]) {
+    for (let z = 14; z >= -20; z -= 6) {
+      cols.push([x, 4.8, z, 0.03, 9.6, 0.3], [x - 0.13, 4.8, z, 0.03, 9.6, 0.3], [x + 0.13, 4.8, z, 0.03, 9.6, 0.3], [x, 4.8, z, 0.26, 9.6, 0.03]);
+    }
   }
+  boxes(world, cols, std(0x7d868e, 0.5, { metalness: 0.3 }));
 
   // Dak met lichtstraten.
-  // Middengrijs dak (geen zwart vlak als je omhoogkijkt), met spanten over de hele hal en
-  // gordingen ertussen, zodat de lichtstraten ergens aan hangen.
-  const roof = new THREE.Mesh(new THREE.PlaneGeometry(34, 40), std(0x8a9099, 0.9, { emissive: 0x565c63, emissiveIntensity: 1 }));
+  // Staaldak met ribbels (geen zwart vlak als je omhoogkijkt), vakwerkspanten over de hele hal,
+  // gordingen ertussen en stroken daglicht.
+  const roofTex = canvas(128, 128, (g, w, h) => {
+    g.fillStyle = '#9ba1a8';
+    g.fillRect(0, 0, w, h);
+    for (let x = 0; x < w; x += 32) {
+      g.fillStyle = 'rgba(20,24,28,0.28)';
+      g.fillRect(x, 0, 7, h);
+      g.fillStyle = 'rgba(255,255,255,0.12)';
+      g.fillRect(x + 8, 0, 4, h);
+    }
+  });
+  roofTex.wrapS = roofTex.wrapT = THREE.RepeatWrapping;
+  roofTex.repeat.set(28, 34);
+  roofTex.anisotropy = maxAniso;
+  const roof = new THREE.Mesh(new THREE.PlaneGeometry(33, 40), std(0xffffff, 0.8, { map: roofTex, emissive: 0x565c63, emissiveMap: roofTex, emissiveIntensity: 0.75 }));
   roof.rotation.x = Math.PI / 2;
   roof.position.set(4, 10, -2);
   world.add(roof);
-  const mTruss = std(0x5a626a, 0.6, { metalness: 0.4, emissive: 0x2c3136, emissiveIntensity: 1 });
-  const trussZ = [];
-  for (let z = 14; z >= -20; z -= 6) trussZ.push(z);
-  const truss = new THREE.InstancedMesh(new THREE.BoxGeometry(34, 0.35, 0.18), mTruss, trussZ.length);
-  trussZ.forEach((z, i) => truss.setMatrixAt(i, new THREE.Matrix4().makeTranslation(4, 9.6, z)));
-  world.add(truss);
-  const purlX = [];
-  for (let x = -11; x <= 19; x += 3) purlX.push(x);
-  const purl = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 0.16, 40), mTruss, purlX.length);
-  purlX.forEach((x, i) => purl.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 9.86, -2)));
-  world.add(purl);
-  const mLamp = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff6e6, emissiveIntensity: 3.2 });
-  const lampGeo = new THREE.BoxGeometry(0.5, 0.06, 1.4);
+  const mTruss = std(0x6a727a, 0.55, { metalness: 0.2, emissive: 0x2c3136, emissiveIntensity: 0.7 });
+  const truss = [];
+  for (let z = 14; z >= -20; z -= 6) {
+    truss.push([4, 9.72, z, 33, 0.14, 0.14], [4, 9.16, z, 33, 0.1, 0.12]);
+    // Schoren: zigzag tussen boven- en onderrand.
+    const n = 30;
+    const dx = 33 / n;
+    for (let i = 0; i < n; i++) truss.push([-12.5 + (i + 0.5) * dx, 9.44, z, Math.hypot(dx, 0.5), 0.05, 0.05, (i % 2 ? 1 : -1) * Math.atan2(0.5, dx)]);
+  }
+  for (let x = -11; x <= 19; x += 3) truss.push([x, 9.87, -2, 0.1, 0.16, 40]);
+  boxes(world, truss, mTruss, { shadow: false });
+  // Daglichtstroken in het dak.
+  const sky = [];
+  for (const x of [-4.75, 1.75, 8.25]) for (const z of [11, -1, -13]) sky.push([x, 9.97, z, 1.3, 0.02, 5]);
+  boxes(world, sky, new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xdcebff, emissiveIntensity: 1.5 }), { shadow: false });
+  // Ledlampen: een lichtvlak in een smalle armatuur aan twee draden.
+  const lampGlow = [];
+  const lampCase = [];
   for (let x = -8; x <= 18; x += 6.5) {
     for (let z = 6; z >= -19; z -= 5) {
-      const l = new THREE.Mesh(lampGeo, mLamp);
-      l.position.set(x, 9.0, z);
-      world.add(l);
+      lampGlow.push([x, 8.98, z, 0.42, 0.03, 1.4]);
+      lampCase.push([x, 9.03, z, 0.54, 0.08, 1.52], [x, 9.4, z - 0.6, 0.012, 0.7, 0.012], [x, 9.4, z + 0.6, 0.012, 0.7, 0.012]);
     }
   }
+  boxes(world, lampGlow, lampMaterial(), { shadow: false });
+  boxes(world, lampCase, std(0x3a4046, 0.5, { metalness: 0.3 }), { shadow: false });
 
   // ---------- Docks ----------
   const doorTex = canvas(256, 256, (g, w, h) => {
@@ -380,7 +423,17 @@ export function buildWorld(scene, renderer) {
     g.fillRect(30, 90, 60, 26);
     g.fillRect(166, 90, 60, 26);
   });
-  const mDoor = std(0xffffff, 0.5, { map: doorTex, metalness: 0.2 });
+  const doorBump = relief(256, 256, (g, w, h) => {
+    g.fillStyle = '#999';
+    g.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y += 42) {
+      g.fillStyle = '#333';
+      g.fillRect(0, y, w, 5);
+      g.fillStyle = '#7d7d7d';
+      g.fillRect(0, y + 20, w, 3);
+    }
+  }, 1.5);
+  const mDoor = std(0xffffff, 0.45, { map: doorTex, normalMap: doorBump, metalness: 0.1 });
   const mBumper = std(0x151516, 0.9);
   const mFrame = std(0xf0b400, 0.5);
   LAYOUT.docks.forEach((x, i) => {
@@ -434,6 +487,13 @@ export function buildWorld(scene, renderer) {
       const box2 = new THREE.Mesh(new THREE.BoxGeometry(2.5, 2.7, 9), mTr);
       box2.position.set(0, 1.35, -4.5);
       trailer.add(box2);
+      // Zwarte dockshelter: rubberen flappen rond de opening.
+      for (const [bx, by, bw, bh] of [[-1.38, 1.4, 0.32, 2.8], [1.38, 1.4, 0.32, 2.8], [0, 2.72, 3.08, 0.3]]) {
+        const flap = new THREE.Mesh(new RoundedBoxGeometry(bw, bh, 0.14, 2, 0.04), std(0x1d1f22, 0.8));
+        flap.position.set(bx, by, 0.05);
+        flap.receiveShadow = true;
+        trailer.add(flap);
+      }
       // Pallets in de trailer.
       const pm = std(0xb7834f, 0.85);
       for (let k = 0; k < 3; k++) {
@@ -445,7 +505,7 @@ export function buildWorld(scene, renderer) {
         base.position.set(p.position.x, 0.07, p.position.z);
         trailer.add(base);
       }
-      const day = new THREE.PointLight(0xfff0d8, 25, 14, 1.6);
+      const day = new THREE.PointLight(0xfff0d8, 9, 14, 1.6);
       day.position.set(x, 2.4, BZ + 1.2);
       world.add(day);
       // Dockleveler.
@@ -561,6 +621,9 @@ export function buildWorld(scene, renderer) {
   // Losse rekwisieten: lege pallets, rolcontainers, palletwagen, brandblusser.
   props(world);
 
+  // Alles tot hier staat vast: samenvoegen.
+  mergeStatic(world);
+
   // Daglicht door dock 3: lichtbundel, warme vlek op de vloer en zwevend stof.
   const updates = [];
   updates.push(daylightShaft(world, LAYOUT.docks[2], BZ));
@@ -574,7 +637,7 @@ export function buildWorld(scene, renderer) {
 export function hallLights(scene, { pos = new THREE.Vector3(7, 19, 6), target = new THREE.Vector3(1, 0, -7), size = 21 } = {}) {
   scene.background = new THREE.Color(0x2b3036);
   scene.fog = new THREE.Fog(0x2b3036, 24, 62);
-  const hemi = new THREE.HemisphereLight(0xe6edf5, 0x4a463f, 0.4);
+  const hemi = new THREE.HemisphereLight(0xe6edf5, 0x4a463f, 0.25);
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xf4f6ff, 1.8);
   sun.position.copy(pos);
@@ -640,7 +703,7 @@ function daylightShaft(world, x, bz) {
     g.fillStyle = side;
     g.fillRect(0, 0, w, h);
   });
-  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, side: THREE.DoubleSide, toneMapped: false, opacity: 0.32 });
+  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, side: THREE.DoubleSide, toneMapped: false, opacity: 0.17 });
   const len = 9;
   const tilt = 0.32; // bundel valt schuin naar beneden de hal in
   for (let i = 0; i < 3; i++) {
@@ -651,7 +714,7 @@ function daylightShaft(world, x, bz) {
     group.add(p);
   }
   // Warme lichtvlek op de vloer.
-  const spot = new THREE.SpotLight(0xffd9a8, 90, 16, 0.55, 0.8, 1.4);
+  const spot = new THREE.SpotLight(0xffd9a8, 45, 16, 0.55, 0.8, 1.4);
   spot.position.set(x, 3.0, bz + 0.3);
   spot.target.position.set(x, 0, bz + 6);
   group.add(spot, spot.target);
@@ -718,40 +781,290 @@ function stripeTex(len) {
   return t;
 }
 
+// Lichtvlak van een ledarmatuur: fel genoeg om in de vloer te spiegelen en zacht te gloeien.
+export function lampMaterial() {
+  return new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff6e6, emissiveIntensity: 6 });
+}
+
+// Buitenwand van de hal: damwandprofiel met reliëf, stof onderaan en een betonnen plint.
+let wallMaps = null;
+export function hallWall(parent, { w, x, z, ry, h = 10 }) {
+  if (!wallMaps) {
+    const map = canvas(256, 1024, (g, cw, ch) => {
+      g.fillStyle = '#b3b9be';
+      g.fillRect(0, 0, cw, ch);
+      for (let k = 0; k < cw; k += 32) {
+        g.fillStyle = 'rgba(20,26,32,0.13)';
+        g.fillRect(k, 0, 9, ch);
+        g.fillStyle = 'rgba(255,255,255,0.12)';
+        g.fillRect(k + 11, 0, 4, ch);
+      }
+      // Naden tussen de platen, met schroeven.
+      for (const y of [ch * 0.36, ch * 0.72]) {
+        g.fillStyle = 'rgba(20,24,28,0.4)';
+        g.fillRect(0, y, cw, 2);
+        g.fillStyle = 'rgba(30,34,38,0.55)';
+        for (let k = 20; k < cw; k += 32) g.fillRect(k, y + 6, 2, 2);
+      }
+      const grime = g.createLinearGradient(0, ch * 0.55, 0, ch);
+      grime.addColorStop(0, 'rgba(70,66,60,0)');
+      grime.addColorStop(1, 'rgba(70,66,60,0.3)');
+      g.fillStyle = grime;
+      g.fillRect(0, 0, cw, ch);
+    });
+    const bump = relief(256, 16, (g, cw, ch) => {
+      for (let k = 0; k < cw; k += 32) {
+        const grd = g.createLinearGradient(k, 0, k + 32, 0);
+        for (const [at, c] of [[0, '#000'], [0.24, '#000'], [0.36, '#fff'], [0.88, '#fff'], [1, '#000']]) grd.addColorStop(at, c);
+        g.fillStyle = grd;
+        g.fillRect(k, 0, 32, ch);
+      }
+    }, 2.2);
+    const base = canvas(512, 128, (g, cw, ch) => {
+      g.fillStyle = '#6d7276';
+      g.fillRect(0, 0, cw, ch);
+      for (let i = 0; i < 1500; i++) {
+        g.fillStyle = `rgba(${rand() > 0.5 ? '30,30,32' : '190,192,194'},${rand() * 0.1})`;
+        g.fillRect(rand() * cw, rand() * ch, 1 + rand() * 6, 1 + rand() * 3);
+      }
+      g.fillStyle = 'rgba(25,27,30,0.5)';
+      g.fillRect(0, 0, 3, ch);
+      const grd = g.createLinearGradient(0, ch * 0.4, 0, ch);
+      grd.addColorStop(0, 'rgba(30,28,26,0)');
+      grd.addColorStop(1, 'rgba(30,28,26,0.45)');
+      g.fillStyle = grd;
+      g.fillRect(0, 0, cw, ch);
+    });
+    base.wrapS = THREE.RepeatWrapping;
+    map.wrapS = THREE.RepeatWrapping;
+    wallMaps = { map, bump, base };
+  }
+  const rep = (t, u) => {
+    const c = t.clone();
+    c.needsUpdate = true;
+    c.repeat.set(u, 1);
+    return c;
+  };
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), std(0xffffff, 0.62, { map: rep(wallMaps.map, w / 2.4), normalMap: rep(wallMaps.bump, w / 2.4) }));
+  m.position.set(x, h / 2, z);
+  m.rotation.y = ry;
+  m.receiveShadow = true;
+  parent.add(m);
+  // Plint: 1 m beton die iets naar voren steekt.
+  const p = new THREE.Mesh(new THREE.BoxGeometry(w, 1.0, 0.08), std(0xffffff, 0.85, { map: rep(wallMaps.base, w / 4) }));
+  p.position.set(x, 0.5, z);
+  p.rotation.y = ry;
+  p.receiveShadow = true;
+  parent.add(p);
+}
+
+// Veel balkjes in één tekenopdracht: [x, y, z, breedte, hoogte, diepte, draai om z, draai om x].
+const unitBox = new THREE.BoxGeometry(1, 1, 1);
+export function boxes(parent, list, mat, { shadow = true, color = null } = {}) {
+  const m = new THREE.InstancedMesh(unitBox, mat, list.length);
+  const o = new THREE.Object3D();
+  const col = new THREE.Color();
+  list.forEach((it, i) => {
+    o.position.set(it[0], it[1], it[2]);
+    o.scale.set(it[3], it[4], it[5]);
+    o.rotation.set(it[7] || 0, 0, it[6] || 0);
+    o.updateMatrix();
+    m.setMatrixAt(i, o.matrix);
+    if (color) m.setColorAt(i, color(i, col));
+  });
+  m.castShadow = shadow;
+  m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+
 function palletTexture() {
-  return canvas(256, 64, (g, w, h) => {
+  return canvas(512, 128, (g, w, h) => {
     g.fillStyle = '#b8895a';
     g.fillRect(0, 0, w, h);
-    g.fillStyle = 'rgba(60,40,20,0.85)';
-    g.fillRect(28, 22, 78, 30);
-    g.fillRect(150, 22, 78, 30);
-    g.fillStyle = 'rgba(0,0,0,0.12)';
-    for (let i = 0; i < 30; i++) g.fillRect(rand() * w, rand() * h, rand() * 40, 1);
+    // Nerf.
+    for (let i = 0; i < 160; i++) {
+      g.fillStyle = `rgba(${rand() > 0.6 ? '235,205,160' : '80,50,24'},${0.05 + rand() * 0.14})`;
+      g.fillRect(rand() * w - 60, rand() * h, 60 + rand() * 220, 1 + rand() * 2);
+    }
+    // Openingen voor de vorken, bovenin donker.
+    for (const x of [56, 300]) {
+      const grd = g.createLinearGradient(0, 42, 0, 104);
+      grd.addColorStop(0, '#1a110a');
+      grd.addColorStop(1, '#3d2917');
+      g.fillStyle = grd;
+      g.fillRect(x, 42, 156, 62);
+    }
+    // Naden tussen de planken en de spijkers.
+    g.fillStyle = 'rgba(40,24,12,0.7)';
+    g.fillRect(0, 38, w, 3);
+    g.fillRect(0, 104, w, 2);
+    g.fillStyle = 'rgba(50,50,54,0.8)';
+    for (const x of [20, 34, 244, 262, 476, 492]) for (const y of [18, 114]) g.fillRect(x, y, 3, 3);
   });
 }
 
-function boxTexture() {
-  return canvas(256, 256, (g, w, h) => {
-    g.fillStyle = '#c99a63';
+// Staander: gelakt staal met om de 5 cm een sleuf waar de liggers in haken.
+let postMaps = null;
+export function postMaterial(height) {
+  if (!postMaps) {
+    const slots = (g, bg, fg) => {
+      g.fillStyle = bg;
+      g.fillRect(0, 0, 64, 64);
+      g.fillStyle = fg;
+      for (const x of [15, 41]) {
+        g.beginPath();
+        g.moveTo(x, 18);
+        g.lineTo(x + 9, 18);
+        g.lineTo(x + 7, 46);
+        g.lineTo(x + 2, 46);
+        g.fill();
+      }
+    };
+    const map = canvas(64, 64, (g) => {
+      slots(g, '#ffffff', '#1a1d22');
+      g.fillStyle = 'rgba(0,0,0,0.16)';
+      g.fillRect(0, 0, 4, 64);
+      g.fillRect(60, 0, 4, 64);
+      g.fillRect(30, 0, 4, 64);
+    });
+    postMaps = { map, bump: relief(64, 64, (g) => slots(g, '#fff', '#000'), 1.4) };
+  }
+  const t = [postMaps.map, postMaps.bump].map((m) => {
+    const c = m.clone();
+    c.needsUpdate = true;
+    c.wrapS = c.wrapT = THREE.RepeatWrapping;
+    c.repeat.set(1, Math.round(height / 0.09));
+    return c;
+  });
+  return std(0x2a62b8, 0.42, { map: t[0], normalMap: t[1], metalness: 0.15, envMapIntensity: 0.8 });
+}
+
+// Lading op een pallet: rijen dozen in verband. cols/rows: aantal dozen per zijde.
+function loadTexture(cols, rows, labels) {
+  const S = 512;
+  const seams = [];
+  const map = canvas(S, S, (g, w, h) => {
+    const ch = h / rows;
+    for (let r = 0; r < rows; r++) {
+      const off = r % 2 ? 0.5 : 0;
+      for (let c = -off; c < cols; c++) {
+        const cw = w / cols;
+        const x = c * cw;
+        const y = r * ch;
+        seams.push([x, y, cw, ch]);
+        // Elke doos een eigen tint, naar onderen iets donkerder.
+        const v = (rand() - 0.5) * 24;
+        const grd = g.createLinearGradient(0, y, 0, y + ch);
+        grd.addColorStop(0, `rgb(${208 + v},${163 + v},${108 + v})`);
+        grd.addColorStop(1, `rgb(${188 + v},${143 + v},${90 + v})`);
+        g.fillStyle = grd;
+        g.fillRect(x, y, cw, ch);
+        // Plakband en flapnaad.
+        g.fillStyle = 'rgba(232,206,160,0.5)';
+        g.fillRect(x + cw * 0.44, y, cw * 0.12, ch);
+        g.fillStyle = 'rgba(70,44,20,0.35)';
+        g.fillRect(x + cw * 0.5, y, 1.5, ch);
+        if (labels && rand() < 0.6) {
+          const lw = Math.min(70, cw * 0.32);
+          const lh = lw * 0.66;
+          const lx = x + cw * 0.62;
+          const ly = y + ch * 0.22;
+          g.fillStyle = '#f3f1ea';
+          g.fillRect(lx, ly, lw, lh);
+          g.fillStyle = 'rgba(25,25,25,0.85)';
+          for (let k = 0; k < 2; k++) g.fillRect(lx + 5, ly + 5 + k * 7, lw * (0.4 + rand() * 0.35), 3);
+          for (let k = 4; k < lw - 6; k += 3) if (rand() > 0.35) g.fillRect(lx + k, ly + lh * 0.55, rand() > 0.5 ? 2 : 1, lh * 0.34);
+        }
+      }
+    }
+    // Golfkarton: fijne streepjes en vlekjes.
+    g.fillStyle = 'rgba(60,36,14,0.045)';
+    for (let x = 0; x < w; x += 4) g.fillRect(x, 0, 1.5, h);
+    for (let i = 0; i < 300; i++) {
+      g.fillStyle = `rgba(${rand() > 0.5 ? '70,44,20' : '255,238,210'},${rand() * 0.1})`;
+      g.fillRect(rand() * w, rand() * h, 2 + rand() * 16, 1 + rand() * 4);
+    }
+    // Donkere naden tussen de dozen.
+    for (const [x, y, cw, chh] of seams) {
+      g.strokeStyle = 'rgba(52,32,14,0.22)';
+      g.lineWidth = 9;
+      g.strokeRect(x, y, cw, chh);
+      g.strokeStyle = 'rgba(40,24,10,0.85)';
+      g.lineWidth = 3;
+      g.strokeRect(x, y, cw, chh);
+    }
+  });
+  const bump = relief(S / 2, S / 2, (g, w, h) => {
+    g.fillStyle = '#000';
     g.fillRect(0, 0, w, h);
-    g.fillStyle = 'rgba(0,0,0,0.07)';
-    for (let i = 0; i < 3; i++) g.fillRect(0, (h / 3) * i, w, 3);
-    for (let i = 0; i < 3; i++) g.fillRect((w / 3) * i, 0, 3, h);
-    g.fillStyle = 'rgba(205,175,130,0.9)';
-    g.fillRect(w * 0.47, 0, 12, h);
-    g.fillStyle = '#f6f4ee';
-    g.fillRect(20, 30, 50, 34);
-    g.fillStyle = 'rgba(30,30,30,0.7)';
-    for (let i = 0; i < 4; i++) g.fillRect(24, 34 + i * 7, 30 + rand() * 12, 3);
+    g.filter = 'blur(1.5px)';
+    g.fillStyle = '#fff';
+    for (const [x, y, cw, ch] of seams) g.fillRect(x / 2 + 2, y / 2 + 2, cw / 2 - 4, ch / 2 - 4);
+  }, 1.6);
+  return { map, normalMap: bump };
+}
+
+// Kunststof kratten, gestapeld (wit getekend, de kleur komt per stapel).
+function crateTexture() {
+  const cell = (g, k, dark, mid, light) => {
+    const w = 512 * k;
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 2; c++) {
+        const x = (c * w) / 2;
+        const y = (r * w) / 4;
+        g.fillStyle = light;
+        g.fillRect(x, y, w / 2, w / 4);
+        g.fillStyle = mid;
+        for (let i = 0; i < 7; i++) g.fillRect(x + (22 + i * 32) * k, y + 34 * k, 20 * k, 76 * k);
+        g.fillStyle = dark;
+        g.fillRect(x + 88 * k, y + 42 * k, 80 * k, 24 * k);
+        g.fillRect(x, y, w / 2, 5 * k);
+        g.fillRect(x, y, 4 * k, w / 4);
+      }
+    }
+  };
+  return {
+    map: canvas(512, 512, (g) => cell(g, 1, '#3c3c3e', '#cfcfcf', '#f2f2f2')),
+    normalMap: relief(256, 256, (g) => cell(g, 0.5, '#000', '#999', '#fff'), 1.6),
+  };
+}
+
+// Ligger met locatie-etiketten.
+function beamTexture() {
+  return canvas(1024, 64, (g, w, h) => {
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgba(0,0,0,0.2)';
+    g.fillRect(0, h * 0.3, w, 3);
+    g.fillRect(0, h * 0.72, w, 3);
+    // Haken aan de uiteinden.
+    g.fillStyle = 'rgba(0,0,0,0.35)';
+    g.fillRect(0, 0, 14, h);
+    g.fillRect(w - 14, 0, 14, h);
+    for (const x of [140, 480, 820]) {
+      g.fillStyle = '#fbfaf4';
+      g.fillRect(x, 12, 78, 40);
+      g.fillStyle = '#1a1a1a';
+      g.fillRect(x + 6, 17, 40, 9);
+      for (let k = 6; k < 70; k += 4) if (rand() > 0.3) g.fillRect(x + k, 31, 2, 16);
+    }
   });
 }
 
 function buildRacks(world) {
-  const mUp = std(0x1d4f9a, 0.5, { metalness: 0.35 });
-  const mBeam = std(0xe25a1c, 0.45, { metalness: 0.3 });
+  const mBeam = std(0xe25a1c, 0.42, { map: beamTexture(), metalness: 0.1, envMapIntensity: 0.8 });
   const mPallet = std(0xffffff, 0.9, { map: palletTexture() });
-  const mBox = std(0xffffff, 0.85, { map: boxTexture() });
-  const mWrap = std(0xe8edf2, 0.35, { transparent: true, opacity: 0.35 });
+  // Vier soorten lading en een stapel kratten.
+  const mLoads = [
+    std(0xffffff, 0.86, loadTexture(3, 4, true)),
+    std(0xffffff, 0.86, loadTexture(2, 3, true)),
+    std(0xffffff, 0.86, loadTexture(4, 5, false)),
+    std(0xffffff, 0.86, loadTexture(1, 2, true)),
+  ];
+  const mCrate = std(0xffffff, 0.5, crateTexture());
+  // Rekfolie: dun, glanzend.
+  const mWrap = std(0xf2f6fa, 0.18, { transparent: true, opacity: 0.05, envMapIntensity: 1.2, depthWrite: false });
 
   const BAY = 2.8;
   const LEVELS = [0, 1.75, 3.5, 5.25];
@@ -767,20 +1080,33 @@ function buildRacks(world) {
   const zEnd = -15.2;
 
   const ups = [];
+  const feet = [];
+  const braces = [];
   const beams = [];
   const pallets = [];
   const loads = [];
   const wraps = [];
+  const framesDone = new Set();
 
   for (const row of rows) {
     for (let z = zStart; z - BAY >= zEnd - 0.01; z -= BAY) {
       const za = z;
       const zb = z - BAY;
       if (row.gap && zb < row.gap[1] && za > row.gap[0]) continue;
-      // Staanders op de hoeken van de bay (vooraan en achteraan elke rij-helft).
-      for (const x of [row.x0 + 0.05, row.x0 + 1.15, row.x1 - 1.15, row.x1 - 0.05]) {
-        ups.push([x, H / 2, za, 0.09, H, 0.08]);
-        ups.push([x, H / 2, zb, 0.09, H, 0.08]);
+      // Staanderframes aan beide kanten van het vak: twee staanders met schoren ertussen.
+      for (const zf of [za, zb]) {
+        const id = `${row.x0}|${zf.toFixed(2)}`;
+        if (framesDone.has(id)) continue;
+        framesDone.add(id);
+        for (const [xa, xb] of [[row.x0 + 0.05, row.x0 + 1.15], [row.x1 - 1.15, row.x1 - 0.05]]) {
+          for (const x of [xa, xb]) {
+            ups.push([x, H / 2, zf, 0.09, H, 0.08]);
+            feet.push([x, 0.008, zf, 0.18, 0.016, 0.16]);
+          }
+          const n = 7;
+          const dy = (H - 0.5) / n;
+          for (let i = 0; i < n; i++) braces.push([(xa + xb) / 2, 0.25 + (i + 0.5) * dy, zf, Math.hypot(xb - xa, dy), 0.035, 0.03, (i % 2 ? 1 : -1) * Math.atan2(dy, xb - xa)]);
+        }
       }
       for (const lv of LEVELS) {
         if (lv > 0) {
@@ -796,47 +1122,31 @@ function buildRacks(world) {
             const zc = za - 0.47 - k * 0.93;
             const y = lv + 0.002;
             pallets.push([xc, y + 0.072, zc, 1.15, 0.144, 0.8]);
-            const maxH = lv === LEVELS[LEVELS.length - 1] ? 1.0 : 1.5;
+            const maxH = lv === LEVELS[LEVELS.length - 1] ? 1.0 : 1.4;
             const hgt = 0.55 + rand() * (maxH - 0.55);
-            loads.push([xc, y + 0.144 + hgt / 2, zc, 1.08, hgt, 0.76, rand()]);
-            if (rand() < 0.45) wraps.push([xc, y + 0.144 + hgt / 2, zc, 1.12, hgt + 0.02, 0.8]);
+            loads.push({ box: [xc, y + 0.144 + hgt / 2, zc, 1.08, hgt, 0.76], r: rand(), kind: rand() });
+            // Folie om dozen, niet om kratten (die kleuren er flets van).
+            if (rand() < 0.45 && loads[loads.length - 1].r >= 0.15) wraps.push([xc, y + 0.144 + hgt / 2, zc, 1.1, hgt + 0.02, 0.78]);
           }
         }
       }
     }
   }
 
-  const box = new THREE.BoxGeometry(1, 1, 1);
-  const inst = (list, mat, colorize) => {
-    const m = new THREE.InstancedMesh(box, mat, list.length);
-    const o = new THREE.Object3D();
-    const col = new THREE.Color();
-    list.forEach((it, i) => {
-      o.position.set(it[0], it[1], it[2]);
-      o.scale.set(it[3], it[4], it[5]);
-      o.updateMatrix();
-      m.setMatrixAt(i, o.matrix);
-      if (colorize) {
-        const r = it[6];
-        if (r < 0.12) col.setHex(0x3f6fb0);
-        else if (r < 0.2) col.setHex(0xe9e6df);
-        else if (r < 0.26) col.setHex(0x6f8f4a);
-        else col.setHSL(0.08 + (r - 0.5) * 0.02, 0.25 + r * 0.15, 0.82 + (r - 0.5) * 0.12);
-        m.setColorAt(i, col);
-      }
-    });
-    m.castShadow = true;
-    m.receiveShadow = true;
-    m.instanceMatrix.needsUpdate = true;
-    world.add(m);
-    return m;
-  };
-  inst(ups, mUp);
-  inst(beams, mBeam);
-  inst(pallets, mPallet);
-  inst(loads, mBox, true);
-  const w = inst(wraps, mWrap);
-  w.castShadow = false;
+  boxes(world, ups, postMaterial(H));
+  boxes(world, feet, std(0x2b3036, 0.6, { metalness: 0.3 }), { shadow: false });
+  boxes(world, braces, std(0x2a62b8, 0.45, { metalness: 0.15 }));
+  boxes(world, beams, mBeam);
+  boxes(world, pallets, mPallet);
+  // Eén op de zeven stapels is een stapel kratten, de rest zijn dozen (hoge stapel = meer rijen).
+  const crates = loads.filter((l) => l.r < 0.15);
+  const CRATE = [0x2f62a8, 0x6d757c, 0x3b7f4d, 0xb4392c];
+  boxes(world, crates.map((l) => l.box), mCrate, { color: (i, c) => c.setHex(CRATE[Math.floor(crates[i].kind * 4)]) });
+  mLoads.forEach((mat, v) => {
+    const list = loads.filter((l) => l.r >= 0.15 && Math.floor(l.kind * 4) === v);
+    boxes(world, list.map((l) => l.box), mat, { color: (i, c) => c.setHSL(0.09, 0.12 + list[i].r * 0.12, 0.82 + (list[i].r - 0.5) * 0.24) });
+  });
+  boxes(world, wraps, mWrap, { shadow: false });
 
   // Aanrijdbeveiliging (geel) voor de staanders aan de gangkant.
   const guards = [];
@@ -848,7 +1158,7 @@ function buildRacks(world) {
       for (const x of [row.x0 + 0.05, row.x1 - 0.05]) guards.push([x, 0.2, z, 0.2, 0.4, 0.16]);
     }
   }
-  inst(guards, std(0xf0b400, 0.5));
+  boxes(world, guards, std(0xf0b400, 0.5));
 
   // Donkere randen op de vloer onder elke stellingrij (zachte omgevingsocclusie).
   const len = zStart - zEnd;

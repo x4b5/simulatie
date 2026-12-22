@@ -5,6 +5,7 @@ import { VRUI } from './vrui.js';
 import { LANGS, pair, langDir } from './i18n.js';
 import { ICONS, MOOD_ICON } from './icons.js';
 import { LIFE, LOW_END, LOADING } from './human.js';
+import { Post, captureEnvironment } from './gfx.js';
 
 // Gedeeld raamwerk voor de oefeningen ("Bijna geraakt", "Grap in de kantine"):
 // renderer en camera (first person), sequencer in simulatietijd, spreken met lipsync en
@@ -21,12 +22,13 @@ const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').match
 // Alleen voor testen: grotere tijdstap toestaan via ?dtmax=0.2
 const DT_MAX = Number(new URLSearchParams(location.search).get('dtmax')) || 0.05;
 
+const EXPOSURE = 1.3; // belichting in het gewone spel
 const canvas = $('#scene');
 export const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.0;
+renderer.toneMapping = THREE.CustomToneMapping; // zie js/gfx.js
+renderer.toneMappingExposure = EXPOSURE;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.xr.enabled = true;
@@ -54,6 +56,12 @@ export const audio = new AudioEngine();
 const vrui = new VRUI(renderer, scene, camera);
 vrui.attachControllers(rig);
 
+// Beeldketen (omgevingsschaduw, gloed, onscherpe achtergrond), zie js/gfx.js. Niet op telefoon of
+// tablet, en nooit in VR. ?beeld=licht zet hem uit, ?beeld=mooi zet hem (ook op een tablet) vast aan.
+const BEELD = new URLSearchParams(location.search).get('beeld');
+let post = null;
+if (BEELD !== 'licht' && (BEELD === 'mooi' || !LOW_END) && Post.supported(renderer)) post = new Post(renderer, scene, camera);
+
 // Het scenario (haken en teksten), gezet door start().
 let scn = null;
 let T = null; // { UI, LINES, CHOICES, OUTCOMES }
@@ -71,7 +79,7 @@ export const S = {
   outcome: null,
   worldScale: 1,
   worldScaleTarget: 1,
-  exposureTarget: 1,
+  exposureTarget: EXPOSURE,
   muted: false,
 };
 try {
@@ -545,7 +553,7 @@ export function setPhase(p) {
   // helemaal naar de speler draait ("iedereen kijkt naar jou"), en vertraagt dan pas.
   S.worldScaleTarget = 1;
   S.freezeAt = frozen ? simT + 0.8 : 0;
-  S.exposureTarget = frozen ? 0.85 : p === 'reflect' ? 0.85 : 1;
+  S.exposureTarget = EXPOSURE * (frozen || p === 'reflect' ? 0.88 : 1);
   $('#skip').hidden = p !== 'intro';
 }
 
@@ -1473,7 +1481,7 @@ function updateAudio(dt) {
 }
 
 // Automatisch de resolutie verlagen als het apparaat het niet bijhoudt (niet in VR).
-const perf = { t: 0, frames: 0, ratio: Math.min(window.devicePixelRatio || 1, 2) };
+const perf = { t: 0, frames: 0, slow: 0, ratio: Math.min(window.devicePixelRatio || 1, 2) };
 function adaptResolution(rawDt) {
   if (renderer.xr.isPresenting || S.phase === 'loading') return;
   perf.t += rawDt;
@@ -1482,6 +1490,16 @@ function adaptResolution(rawDt) {
   const fps = perf.frames / perf.t;
   perf.t = 0;
   perf.frames = 0;
+  perf.slow = fps < 38 ? perf.slow + 1 : 0;
+  if (fps < 38 && perf.ratio <= 1 && post && BEELD !== 'mooi') {
+    // Eerst de resolutie omlaag tot 1, dan de beeldketen eruit (en die blijft uit), en pas als
+    // dat niet genoeg is nog minder pixels. Eén trage meting telt niet: tijdens het laden hapert
+    // ook een snelle computer.
+    if (perf.slow < 4) return;
+    post.free();
+    post = null;
+    return;
+  }
   if (fps < 38 && perf.ratio > 0.75) perf.ratio = Math.max(0.75, perf.ratio - 0.25);
   else if (fps > 58 && perf.ratio < Math.min(window.devicePixelRatio || 1, 2)) perf.ratio = Math.min(Math.min(window.devicePixelRatio || 1, 2), perf.ratio + 0.25);
   else return;
@@ -1544,7 +1562,11 @@ function loop() {
   updateAudio(dt);
   vrui.update(dt);
   tickKaraoke();
-  renderer.render(scene, camera);
+  if (post && !renderer.xr.isPresenting) {
+    const focus = S.phase === 'choice' || S.phase === 'reflect' ? 1 : 0;
+    post.focus += (focus - post.focus) * (1 - Math.exp(-2.5 * dt));
+    post.render();
+  } else renderer.render(scene, camera);
 }
 
 // Prestaties (tablet, VR): kleine voorwerpen (kopjes, bestek, flesjes, borden, etiketten)
@@ -1587,6 +1609,7 @@ function lightenShadows() {
 //   texts: { UI, LINES, CHOICES, OUTCOMES }, choiceIcon, subColors, lineEmo,
 //   choiceOrder: { 1: ['B', 'A', 'C'], 2: [...] }: volgorde van de antwoorden op het scherm,
 //   lipsync: url, audioDir: map met stemopnames, eye: ooghoogte (m), seatedVR: speler zit,
+//   envProbe: punt (Vector3) vanwaar de ruimte wordt opgenomen voor de spiegelingen,
 //   person(who), build(), reset(state: 'start' | 'choice' | 'choice2'), intro(id),
 //   onChoice(stage), branch(id, key): geeft 'choice2' terug als er een tweede keuze volgt,
 //   update(dt, wdt), lateUpdate(dt, wdt): na de camera (dingen die aan de speler vastzitten),
@@ -1597,7 +1620,7 @@ export async function start(scenario) {
   eye = scenario.eye ?? 1.65;
   camera.position.set(0, eye, 0);
   window.__sim = Object.defineProperties(
-    { S, pick, goChoice, skipIntro, restart, retry, retryStart, stepCard, previewChoice, rig, camera, look, vrui, showReflection, readCard, stopReading, renderer, scene },
+    { S, pick, goChoice, skipIntro, restart, retry, retryStart, stepCard, previewChoice, rig, camera, look, vrui, showReflection, readCard, stopReading, renderer, scene, get post() { return post; } },
     { simT: { get: () => simT }, ...Object.getOwnPropertyDescriptors(scenario.debug || {}) },
   );
 
@@ -1630,6 +1653,8 @@ export async function start(scenario) {
     .catch(() => ({}));
   await scenario.build();
   lightenShadows();
+  // De ruimte spiegelt voortaan zichzelf (vloer, staal, lak) in plaats van een standaardkamer.
+  if (scenario.envProbe) scene.environment = captureEnvironment(renderer, scene, scenario.envProbe, [camera]);
   scenario.reset('start');
   setPhase('title');
   renderer.setAnimationLoop(loop);

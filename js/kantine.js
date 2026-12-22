@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Human } from './human.js';
 import { softShadow } from './world.js';
-import { buildCanteen, canteenLights, makeTray, SEATS, SPOTS, seatPoint, TABLE_H } from './canteen.js';
+import { buildCanteen, canteenLights, makeTray, SEATS, SPOTS, seatPoint, TABLE_H, CANTEEN_PROBE } from './canteen.js';
 import { UI, LINES, CHOICES, OUTCOMES } from './i18n-kantine.js';
 import { CANTEEN_CHOICE_ICON } from './icons.js';
 import {
@@ -1032,6 +1032,7 @@ start({
   eye: EYE,
   seatedVR: true,
   person: (who) => PEOPLE[who](),
+  envProbe: CANTEEN_PROBE,
   build: makeCast,
   reset: resetScene,
   intro: runIntro,

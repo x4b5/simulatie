@@ -23,6 +23,13 @@ rustig blijven en je punt herhalen als de ander niet meteen luistert.
 - **Stijl:** realistische mensen (motion capture, gezichtsuitdrukkingen) in een licht
   gestileerde hal. Het lijkt echt genoeg om je erin te verplaatsen, maar het blijft
   zichtbaar een oefening (badge "Oefening", tijd staat stil bij de keuze).
+- **Beeld (`js/gfx.js`):** op een pc of laptop loopt het beeld door een beeldketen: schaduw in hoeken en
+  onder voorwerpen (ambient occlusion), zachte gloed rond lampen en, bij de keuze en de nabespreking,
+  een onscherpe achtergrond zodat de aandacht bij de persoon blijft. De ruimte wordt bij het laden één
+  keer opgenomen en spiegelt daarna in de vloer, het staal en de lak. Alle texturen en het reliëf worden
+  in code getekend (geen extra downloads). Op telefoon, tablet en in VR staat de beeldketen uit; op een
+  trage computer gaat hij na ongeveer 10 seconden vanzelf uit. Zelf kiezen kan met `?beeld=licht` (altijd uit)
+  of `?beeld=mooi` (altijd aan) achter het adres.
 - **Stemmen:** Nederlandse AI-stemmen (ElevenLabs), ruimtelijk geluid met galm van de hal,
   lipsync op basis van het stemvolume.
 - **Taal:** Nederlands altijd in beeld, met optionele vertaling eronder

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { canvas, std, softShadow, mulberry32 } from './world.js';
+import { canvas, std, softShadow, mulberry32, lampMaterial, postMaterial } from './world.js';
+import { relief } from './gfx.js';
 
 // Orderpickgang voorin de hal (z 10 … 18), voor "Hoog en droog". Coördinaten in meters.
 // Twee rijen lage stellingen voor dozen en bakken, met liggers op vier hoogtes:
@@ -36,7 +37,10 @@ const FONT = '"Barlow Condensed", "Arial Narrow", Arial, sans-serif';
 // Texturen
 // ------------------------------------------------------------------
 function cartonTexture(variant) {
-  return canvas(256, 256, (g, w, h) => {
+  return canvas(512, 512, (g, w, h) => {
+    g.scale(2, 2);
+    w /= 2;
+    h /= 2;
     g.fillStyle = variant === 1 ? '#d8cfbf' : '#c69a64';
     g.fillRect(0, 0, w, h);
     // Golfkarton: fijne verticale strepen en vlekjes.
@@ -52,6 +56,15 @@ function cartonTexture(variant) {
     g.fillStyle = 'rgba(0,0,0,0.1)';
     g.fillRect(0, h * 0.06, w, 3);
     g.fillRect(0, h * 0.94, w, 3);
+    // Randen iets donkerder en versleten, zodat de doos vorm krijgt.
+    for (const [x0, y0, x1, y1] of [[0, 0, 14, 0], [w, 0, w - 14, 0], [0, 0, 0, 14], [0, h, 0, h - 18]]) {
+      const grd = g.createLinearGradient(x0, y0, x1, y1);
+      grd.addColorStop(0, 'rgba(60,36,14,0.42)');
+      grd.addColorStop(0.25, 'rgba(60,36,14,0.12)');
+      grd.addColorStop(1, 'rgba(60,36,14,0)');
+      g.fillStyle = grd;
+      g.fillRect(0, 0, w, h);
+    }
     // Verzendetiket met streepjescode (niet op elke doos).
     if (variant !== 2) {
       g.fillStyle = '#f6f4ee';
@@ -75,6 +88,23 @@ function cartonTexture(variant) {
       }
     }
   });
+}
+
+// Reliëf bij de dozen: golfkarton, de rand van het plakband en de flappen.
+let cartonBump = null;
+function cartonMaterial(v) {
+  cartonBump ??= relief(256, 256, (g, w, h) => {
+    g.fillStyle = '#808080';
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255,255,255,0.12)';
+    for (let x = 0; x < w; x += 4) g.fillRect(x, 0, 2, h);
+    g.fillStyle = 'rgba(255,255,255,0.35)';
+    g.fillRect(w * 0.44, 0, w * 0.12, h);
+    g.fillStyle = 'rgba(0,0,0,0.6)';
+    g.fillRect(0, h * 0.06, w, 2);
+    g.fillRect(0, h * 0.94, w, 2);
+  }, 1.1);
+  return std(0xffffff, 0.85, { map: cartonTexture(v), normalMap: cartonBump });
 }
 
 function binTexture() {
@@ -418,7 +448,7 @@ function buildCart() {
   for (const z of [-0.25, 0.25]) add(new THREE.CylinderGeometry(0.015, 0.015, 0.35, 8), metal, -0.56, 0.9, z).rotation.z = 0.25;
   const wheel = new THREE.CylinderGeometry(0.05, 0.05, 0.03, 12);
   for (const x of [-0.48, 0.48]) for (const z of [-0.22, 0.22]) add(wheel, std(0x1d1e20, 0.7), x, 0.05, z).rotation.x = Math.PI / 2;
-  const mats = [0, 1, 2].map((v) => std(0xffffff, 0.85, { map: cartonTexture(v) }));
+  const mats = [0, 1, 2].map((v) => cartonMaterial(v));
   for (const [x, y, z, w, h, d, v] of [[-0.25, 0.42, 0, 0.42, 0.32, 0.4, 0], [0.22, 0.38, 0.02, 0.36, 0.25, 0.34, 1], [-0.1, 0.9, 0, 0.5, 0.27, 0.38, 2], [0.28, 0.86, -0.05, 0.3, 0.2, 0.3, 0]]) {
     add(new THREE.BoxGeometry(w, h, d), mats[v], x, y, z).rotation.y = (rand() - 0.5) * 0.15;
   }
@@ -431,42 +461,17 @@ function buildCart() {
 export function buildAisle(scene) {
   const group = new THREE.Group();
   scene.add(group);
-  const { x0, bay, bays, levels, faceN, faceS, wallZ } = AISLE;
+  const { x0, bay, bays, levels, faceN, faceS } = AISLE;
   const xEnd = x0 + bays * bay;
 
-  // ---------- Voorgevel, lampen en spanten boven de gang ----------
-  const wallTex = canvas(256, 256, (g, w, h) => {
-    g.fillStyle = '#aeb4ba';
-    g.fillRect(0, 0, w, h);
-    for (let x = 0; x < w; x += 16) {
-      g.fillStyle = 'rgba(0,0,0,0.07)';
-      g.fillRect(x, 0, 4, h);
-      g.fillStyle = 'rgba(255,255,255,0.08)';
-      g.fillRect(x + 6, 0, 3, h);
-    }
-  });
-  wallTex.wrapS = wallTex.wrapT = THREE.RepeatWrapping;
-  wallTex.repeat.set(33 / 4, 10 / 4);
-  const wall = new THREE.Mesh(new THREE.PlaneGeometry(33, 10), std(0xffffff, 0.85, { map: wallTex }));
-  wall.position.set(4, 5, wallZ);
-  wall.rotation.y = Math.PI;
-  wall.receiveShadow = true;
-  group.add(wall);
-  const plinth = new THREE.Mesh(new THREE.PlaneGeometry(33, 1.0), std(0x3b3f45, 0.8));
-  plinth.position.set(4, 0.5, wallZ - 0.01);
-  plinth.rotation.y = Math.PI;
-  group.add(plinth);
-  const mLamp = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff6e6, emissiveIntensity: 3.2 });
+  // ---------- Lampen boven de gang (de voorgevel en de spanten staan in world.js) ----------
+  const mLamp = lampMaterial();
   const lampGeo = new THREE.BoxGeometry(1.4, 0.06, 0.5);
   for (let x = -8; x <= 18; x += 5.2) {
     const l = new THREE.Mesh(lampGeo, mLamp);
     l.position.set(x, 9.0, AISLE.z);
     group.add(l);
   }
-  const truss = new THREE.Mesh(new THREE.BoxGeometry(34, 0.35, 0.18), std(0x4c535b, 0.6, { metalness: 0.4 }));
-  truss.position.set(4, 9.6, 14);
-  group.add(truss);
-
   // ---------- Stellingen ----------
   const parts = { posts: [], feet: [], braces: [], beams: [], decks: [], guards: [], cartons: [], bins: [], labels: [] };
   const N = buildRow(parts, { face: faceN, dir: -1, label: '12' });
@@ -509,16 +514,16 @@ export function buildAisle(scene) {
     }
   }
 
-  const mUp = std(0x1d4f9a, 0.5, { metalness: 0.35 });
-  const mBeam = std(0xe25a1c, 0.45, { metalness: 0.3 });
-  instanced(group, parts.posts, mUp);
+  const mUp = std(0x2a62b8, 0.45, { metalness: 0.15 });
+  const mBeam = std(0xe25a1c, 0.42, { metalness: 0.1, envMapIntensity: 0.8 });
+  instanced(group, parts.posts, postMaterial(AISLE.top));
   instanced(group, parts.braces, mUp);
   instanced(group, parts.feet, std(0x23272b, 0.6, { metalness: 0.4 }), { shadow: false });
   instanced(group, parts.beams, mBeam);
   instanced(group, parts.guards, std(0xf0b400, 0.5));
   const deck = instanced(group, parts.decks, std(0xffffff, 0.5, { map: deckTexture(), transparent: true, alphaTest: 0.3, metalness: 0.5 }), { shadow: false });
   deck.receiveShadow = true;
-  const cartonMats = [0, 1, 2].map((v) => std(0xffffff, 0.85, { map: cartonTexture(v) }));
+  const cartonMats = [0, 1, 2].map((v) => cartonMaterial(v));
   [0, 1, 2].forEach((v) => {
     const list = parts.cartons.filter((c) => Math.floor(c[9] * 3) === v);
     instanced(group, list, cartonMats[v], {

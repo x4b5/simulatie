@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Human } from './human.js';
 import { softShadow } from './world.js';
-import { buildCanteen, canteenLights, makeTray, SEATS, SPOTS, seatPoint, TABLE_H } from './canteen.js';
+import { buildCanteen, canteenLights, makeTray, SEATS, SPOTS, seatPoint, TABLE_H, CANTEEN_PROBE } from './canteen.js';
 import { UI, LINES, CHOICES, OUTCOMES } from './i18n-kantine.js';
 import { CANTEEN_CHOICE_ICON } from './icons.js';
 import {
@@ -412,7 +412,7 @@ async function standUp(id, p, name) {
   const chair = canteen.chairs[name];
   p.lockYaw = true;
   p.seat = 0;
-  const dur = p.playForced('standUp', 1.25, false, 0.25);
+  const dur = p.playForced('standUpChair', 1.25, false, 0.25);
   if (audio.ready) audio.scrape(p.panner, 0.4, 0.3);
   const c0 = chair.position.clone();
   const c1 = seatPoint(SEATS[name], 0, -0.52);
@@ -1032,6 +1032,7 @@ start({
   eye: EYE,
   seatedVR: true,
   person: (who) => PEOPLE[who](),
+  envProbe: CANTEEN_PROBE,
   build: makeCast,
   reset: resetScene,
   intro: runIntro,

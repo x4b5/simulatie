@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { buildWorld, hallLights, softShadow } from './world.js';
+import { buildWorld, hallLights, HALL_PROBE, softShadow } from './world.js';
 import { buildAisle, AISLE, HENK_BAY, STEIGER, STEIGER_PARK } from './racking.js';
 import { Human } from './human.js';
 import { Forklift } from './forklift.js';
@@ -1449,6 +1449,7 @@ start({
   lipsync: 'models/lipsync_henk.json',
   audioDir: 'audio/henk/',
   person: (who) => PEOPLE[who](),
+  envProbe: HALL_PROBE,
   build: makeCast,
   reset: resetScene,
   intro: runIntro,

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { buildWorld, hallLights, LAYOUT, softShadow } from './world.js';
+import { buildWorld, hallLights, LAYOUT, HALL_PROBE, softShadow } from './world.js';
 import { Human } from './human.js';
 import { Forklift, FORK_TIP } from './forklift.js';
 import { UI, LINES, CHOICES, OUTCOMES } from './i18n.js';
@@ -846,6 +846,7 @@ start({
   lipsync: 'models/lipsync.json',
   audioDir: 'audio/',
   person: (who) => (who === 'sandra' ? sandra : marco),
+  envProbe: HALL_PROBE,
   build: makeCast,
   reset: resetScene,
   intro: runIntro,

@@ -23,6 +23,13 @@ rustig blijven en je punt herhalen als de ander niet meteen luistert.
 - **Stijl:** realistische mensen (motion capture, gezichtsuitdrukkingen) in een licht
   gestileerde hal. Het lijkt echt genoeg om je erin te verplaatsen, maar het blijft
   zichtbaar een oefening (badge "Oefening", tijd staat stil bij de keuze).
+- **Beeld (`js/gfx.js`):** op een pc of laptop loopt het beeld door een beeldketen: schaduw in hoeken en
+  onder voorwerpen (ambient occlusion), zachte gloed rond lampen en, bij de keuze en de nabespreking,
+  een onscherpe achtergrond zodat de aandacht bij de persoon blijft. De ruimte wordt bij het laden één
+  keer opgenomen en spiegelt daarna in de vloer, het staal en de lak. Alle texturen en het reliëf worden
+  in code getekend (geen extra downloads). Op telefoon, tablet en in VR staat de beeldketen uit; op een
+  trage computer gaat hij na ongeveer 10 seconden vanzelf uit. Zelf kiezen kan met `?beeld=licht` (altijd uit)
+  of `?beeld=mooi` (altijd aan) achter het adres.
 - **Stemmen:** Nederlandse AI-stemmen (ElevenLabs), ruimtelijk geluid met galm van de hal,
   lipsync op basis van het stemvolume.
 - **Taal:** Nederlands altijd in beeld, met optionele vertaling eronder
@@ -437,7 +444,7 @@ Niemand staat of zit stil als een standbeeld, maar alles blijft ingetogen:
   uitgezet, en nooit twee keer precies hetzelfde. Animaties vloeien in elkaar over met een S-curve.
 - **Samen reageren:** als meer mensen tegelijk reageren (kijken, omdraaien) zit er 80–400 ms tussen
   (`stagger` in `js/kantine.js`).
-- **Lopen:** zacht op gang komen en afremmen, iets langzamer door bochten, voetstappen op het ritme
+- **Lopen:** zacht op gang komen en afremmen, met een aansluitpasje aan het eind, iets langzamer door bochten, voetstappen op het ritme
   van de loopanimatie, en kijken waar je heen loopt.
 
 ### In- en uitstappen
@@ -446,7 +453,32 @@ Uitstappen: contact uit, zijwaarts draaien, opstaan (motion capture) met de hand
 via de treeplank naar de grond (driepuntscontact). Instappen gaat omgekeerd, met de
 motion capture "gaan zitten".
 
-De animaties zijn gebakken naar een compact binair formaat
+### Animaties en Blender (`tools/blender/`)
+
+De motion capture gaat eerst door Blender (als Python-module, zonder venster) en wordt daarna
+gebakken. `animaties.py` doet per animatie:
+
+- **Naadloze lus:** de lange gespreksopnames waren afgekapt, waardoor een arm bij het herhalen in
+  één beeld kon verspringen. Het script zoekt het stuk waarvan begin en eind het best op elkaar
+  lijken en laat de laatste seconde overvloeien naar het begin.
+- **Voeten vast op de vloer:** de heupbeweging blijft in de animatie en elke voet die staat, wordt met
+  IK stilgezet. Alle sta-animaties delen dezelfde voetstand, dus ook bij overvloeien schuift er niets.
+- **Nieuwe bewegingen:** op de plek draaien met pasjes (`turnL`, `turnR`), het gewicht van been naar
+  been (`idleShift`) en opstaan van een stoel aan tafel (`standUpChair`).
+
+In de kop van elke set staat ook het tempo waarbij de voeten niet glijden (`tempo` bij lopen, `draai`
+bij draaien); `js/human.js` stemt de afspeelsnelheid daarop af. Na lopen of draaien zet `_settle()`
+de voeten met een aansluitpasje op hun plek.
+
+```bash
+pip install bpy                                   # Blender 5.x, vraagt Python 3.13
+python tools/blender/animaties.py                 # motion capture → models/anim_*.bin
+python tools/blender/animaties.py --blend a.blend # ook een .blend om zelf in te bewerken
+python tools/blender/animaties.py --uit a.blend   # de bewerkte .blend terug naar het spel
+python tools/blender/controle.py                  # meet naden, schuivende voeten en knieën
+```
+
+De gebakken vorm is een compact binair formaat
 (`models/anim_*.bin`, 24 fps, 16-bit rotaties); `js/human.js` leest dat in. `anim_m` en `anim_f`
 zijn de basisset (daarin ook opstaan), `anim_k` bevat de kantine-animaties (aan tafel zitten,
 gaan zitten op een stoel, verdrietig of zenuwachtig luisteren). Bij gaan zitten op de stoel is de

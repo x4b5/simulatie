@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { canvas, std, softShadow, mulberry32, pedestrianIcon } from './world.js';
+import { tileNoise, dataTexture, relief, roomReflection, mergeStatic } from './gfx.js';
 
 // De kantine van het distributiecentrum. Coördinaten in meters.
 // Ramen in de linkermuur (x = -6), toonbank, koelkast en koffieautomaat achterin (z = -6.5),
@@ -10,6 +11,8 @@ import { canvas, std, softShadow, mulberry32, pedestrianIcon } from './world.js'
 
 const ROOM = { x0: -6, x1: 6, z0: -6.5, z1: 2.5, h: 3.0 };
 export const TABLE_H = 0.75;
+// Vanaf hier wordt de kantine opgenomen voor de spiegelingen (zie js/gfx.js).
+export const CANTEEN_PROBE = new THREE.Vector3(0, 1.6, -2.1);
 const SEAT_GAP = 0.62; // van het midden van de tafel tot het bekken van wie zit
 
 // Tafels met de namen van de zitplaatsen (van links naar rechts gezien vanaf de speler).
@@ -122,16 +125,38 @@ function ceilingTexture() {
 
 function tableTexture() {
   // Licht eiken HPL-blad met nerf.
-  const t = canvas(512, 256, (g, w, h) => {
-    noiseFill(g, w, h, '#cfae84', 8);
-    for (let i = 0; i < 70; i++) {
-      g.strokeStyle = `rgba(${120 + rand() * 30},${85 + rand() * 20},${50 + rand() * 15},${0.12 + rand() * 0.14})`;
-      g.lineWidth = 1 + rand() * 2.5;
-      g.beginPath();
+  const t = canvas(1024, 512, (g, w, h) => {
+    noiseFill(g, w, h, '#c9a77c', 7);
+    // Brede, zachte banen.
+    for (let i = 0; i < 26; i++) {
       const y = rand() * h;
-      g.moveTo(0, y);
-      for (let x = 0; x <= w; x += 32) g.lineTo(x, y + Math.sin(x * 0.02 + i) * 4 + (rand() - 0.5) * 3);
+      const b = 14 + rand() * 50;
+      const grd = g.createLinearGradient(0, y - b, 0, y + b);
+      const c = rand() > 0.5 ? '150,108,66' : '226,196,152';
+      grd.addColorStop(0, `rgba(${c},0)`);
+      grd.addColorStop(0.5, `rgba(${c},${0.1 + rand() * 0.14})`);
+      grd.addColorStop(1, `rgba(${c},0)`);
+      g.fillStyle = grd;
+      g.fillRect(0, y - b, w, b * 2);
+    }
+    // Fijne nerflijnen die samen licht golven.
+    const wave = (x, y) => Math.sin(x * 0.006 + y * 0.02) * 5 + Math.sin(x * 0.017 + y * 0.05) * 1.6;
+    for (let i = 0; i < 210; i++) {
+      const y = rand() * h;
+      const x0 = rand() * w - 200;
+      const len = 250 + rand() * 900;
+      g.strokeStyle = `rgba(${108 + rand() * 30},${72 + rand() * 22},${38 + rand() * 16},${0.07 + rand() * 0.16})`;
+      g.lineWidth = 0.6 + rand() * 1.3;
+      g.beginPath();
+      for (let x = x0; x <= x0 + len; x += 16) g.lineTo(x, y + wave(x, y));
       g.stroke();
+    }
+    // Poriën.
+    for (let i = 0; i < 1500; i++) {
+      const x = rand() * w;
+      const y = rand() * h;
+      g.fillStyle = `rgba(92,60,30,${0.1 + rand() * 0.2})`;
+      g.fillRect(x, y + wave(x, y), 5 + rand() * 16, 0.8);
     }
   });
   return t;
@@ -181,15 +206,25 @@ function outsideTexture() {
     g.fillRect(w * 0.55, hz - 70, w * 0.3, 70);
     g.fillStyle = '#9aa2a9';
     for (let x = w * 0.56; x < w * 0.84; x += 26) g.fillRect(x, hz - 64, 3, 64);
-    // Bomenrij.
-    for (let i = 0; i < 90; i++) {
+    // Bomenrij: per boom een donkere kroon met daarop veel kleine lichtere bladgroepen.
+    for (let i = 0; i < 80; i++) {
       const x = rand() * w;
       if (x > w * 0.55 && x < w * 0.85 && rand() < 0.7) continue;
-      const r = 18 + rand() * 30;
-      g.fillStyle = `rgb(${60 + rand() * 30},${95 + rand() * 35},${55 + rand() * 20})`;
-      g.beginPath();
-      g.ellipse(x, hz - r * 0.6, r, r * 1.1, 0, 0, Math.PI * 2);
-      g.fill();
+      const r = 20 + rand() * 26;
+      const cy = hz - r * 0.95;
+      const tone = rand();
+      g.fillStyle = '#4d4438';
+      g.fillRect(x - 2, cy, 4, hz - cy);
+      for (let k = 0; k < 90; k++) {
+        const a = rand() * Math.PI * 2;
+        const q = Math.sqrt(rand()) * r;
+        const up = -Math.sin(a) * q; // hoger in de kroon = meer zon
+        const l = 0.62 + (up / r) * 0.26 + rand() * 0.2;
+        g.fillStyle = `rgb(${(78 + tone * 34) * l},${(112 + tone * 18) * l},${(58 + tone * 8) * l})`;
+        g.beginPath();
+        g.arc(x + Math.cos(a) * q, cy - up, 3 + rand() * r * 0.2, 0, Math.PI * 2);
+        g.fill();
+      }
     }
     // Grasstrook en parkeerplaats.
     g.fillStyle = '#7d9a5a';
@@ -232,7 +267,7 @@ function materials() {
   M.steel = std(0x2a2c30, 0.45, { metalness: 0.6, envMapIntensity: 0.8 });
   M.chrome = std(0xc9ccd0, 0.25, { metalness: 0.9, envMapIntensity: 1.0 });
   M.shell = std(0x2f6f78, 0.42, { envMapIntensity: 0.7 });
-  M.white = std(0xf4f2ee, 0.35, { envMapIntensity: 0.8 });
+  M.white = std(0xdedbd5, 0.28, { envMapIntensity: 0.8 });
   M.tray = std(0x5b4a3e, 0.55);
   M.trayGrey = std(0x6c7378, 0.5);
   return M;
@@ -277,11 +312,24 @@ const chairGeo = {};
 function chairMesh() {
   const m = materials();
   if (!chairGeo.shell) {
-    const seat = new RoundedBoxGeometry(0.44, 0.03, 0.42, 3, 0.012);
-    seat.translate(0, 0.455, 0.01);
-    const back = new RoundedBoxGeometry(0.42, 0.3, 0.025, 3, 0.012);
-    back.rotateX(-0.12);
-    back.translate(0, 0.72, -0.2);
+    // Gebogen kunststof kuip: afgeronde hoeken, de rug hol, de voorrand van de zitting omlaag.
+    const shell = (w, h, t, bend) => {
+      const geo = new THREE.BoxGeometry(2, 2, 1, 14, 12, 1);
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const u = p.getX(i);
+        const v = p.getY(i);
+        p.setXYZ(i, u * (1 - 0.13 * v ** 6) * (w / 2), v * (1 - 0.13 * u ** 6) * (h / 2), p.getZ(i) * t + bend(u, v));
+      }
+      geo.computeVertexNormals();
+      return geo;
+    };
+    const seat = shell(0.45, 0.43, 0.018, (u, v) => 0.012 * u * u - 0.03 * Math.max(0, -v) ** 3 + 0.02 * Math.max(0, v) ** 4);
+    seat.rotateX(-Math.PI / 2);
+    seat.translate(0, 0.452, 0.01);
+    const back = shell(0.44, 0.31, 0.016, (u) => 0.035 * u * u);
+    back.rotateX(-0.14);
+    back.translate(0, 0.72, -0.205);
     chairGeo.shell = mergeGeometries([seat, back]);
     const parts = [];
     for (const sx of [-1, 1]) {
@@ -348,22 +396,65 @@ export function phoneMesh() {
   return g;
 }
 
+// Bord met een opstaande rand (omwentelingsvorm).
+let _plate = null;
+const plateGeo = () =>
+  (_plate ??= new THREE.LatheGeometry(
+    [[0, 0.007], [0.074, 0.007], [0.082, 0.01], [0.088, 0.016], [0.118, 0.022], [0.121, 0.021], [0.12, 0.018], [0.09, 0.009], [0.08, 0], [0, 0]].map(([x, y]) => new THREE.Vector2(x, y)).reverse(),
+    40,
+  ));
+
+// Boerenkoolstamppot: een hobbelige berg aardappel met groene stukjes.
+let _mash = null;
+function mashMesh() {
+  if (!_mash) {
+    const geo = new THREE.SphereGeometry(0.064, 40, 20, 0, Math.PI * 2, 0, Math.PI / 2);
+    const n = tileNoise(64, 8, 3, rand);
+    const p = geo.attributes.position;
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < p.count; i++) {
+      const k = 0.8 + 0.42 * n[(Math.floor(uv.getY(i) * 63) % 64) * 64 + (Math.floor(uv.getX(i) * 64) % 64)];
+      p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * 0.5, p.getZ(i) * k * 0.85);
+    }
+    geo.computeVertexNormals();
+    const map = canvas(256, 256, (g, w, h) => {
+      noiseFill(g, w, h, '#c9b878', 26);
+      for (let i = 0; i < 520; i++) {
+        g.fillStyle = rand() > 0.35 ? `rgba(${44 + rand() * 40},${84 + rand() * 44},${26 + rand() * 20},0.85)` : 'rgba(232,218,160,0.8)';
+        g.beginPath();
+        g.ellipse(rand() * w, rand() * h, 1.5 + rand() * 6, 1 + rand() * 3, rand() * 3, 0, Math.PI * 2);
+        g.fill();
+      }
+    });
+    _mash = { geo, mat: std(0xffffff, 0.75, { map }) };
+  }
+  return new THREE.Mesh(_mash.geo, _mash.mat);
+}
+
 function plateMesh(food) {
   const m = materials();
   const g = new THREE.Group();
-  const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.09, 0.018, 28), m.white);
-  plate.position.y = 0.009;
+  const plate = new THREE.Mesh(plateGeo(), m.white);
   plate.castShadow = true;
   plate.receiveShadow = true;
   g.add(plate);
   if (food === 'stew') {
     // Stamppot met een rookworst.
-    const mash = new THREE.Mesh(new THREE.SphereGeometry(0.07, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), std(0xd8c99a, 0.8));
-    mash.scale.set(1, 0.45, 0.8);
-    mash.position.set(-0.02, 0.018, 0);
-    const sausage = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.014, 8, 16, Math.PI * 0.9), std(0x7a3a24, 0.45));
+    const mash = mashMesh();
+    mash.position.set(-0.018, 0.008, 0);
+    const mSausage = std(0x7d3420, 0.3, { envMapIntensity: 0.9 });
+    const sausage = new THREE.Group();
+    const arc = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.0135, 12, 28, Math.PI * 0.8), mSausage);
+    sausage.add(arc);
+    for (const a of [0, Math.PI * 0.8]) {
+      const end = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 12, 10), mSausage);
+      end.position.set(Math.cos(a) * 0.052, Math.sin(a) * 0.052, 0);
+      sausage.add(end);
+    }
+    mergeStatic(sausage);
     sausage.rotation.x = -Math.PI / 2;
-    sausage.position.set(0.03, 0.03, 0.02);
+    sausage.rotation.z = -0.9;
+    sausage.position.set(0.03, 0.022, 0.006);
     g.add(mash, sausage);
   } else if (food === 'bread') {
     // Boterhammen met kaas.
@@ -388,14 +479,19 @@ function plateMesh(food) {
   return g;
 }
 
+let cutleryGeo = null;
 function cutleryMesh() {
   const g = new THREE.Group();
   const mat = materials().chrome;
-  for (const dx of [-0.018, 0.018]) {
-    const c = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.004, 0.17), mat);
-    c.position.set(dx, 0.003, 0);
-    g.add(c);
+  if (!cutleryGeo) {
+    const bar = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+    // Links de vork (vier tanden), rechts het mes.
+    const fork = [bar(0.008, 0.003, 0.1, 0, 0.002, 0.035), bar(0.02, 0.003, 0.022, 0, 0.004, -0.026)];
+    for (let i = 0; i < 4; i++) fork.push(bar(0.0028, 0.002, 0.04, -0.0085 + i * 0.0057, 0.005, -0.055));
+    const knife = [bar(0.011, 0.005, 0.085, 0, 0.003, 0.045), bar(0.014, 0.0018, 0.095, 0.001, 0.003, -0.043)];
+    cutleryGeo = [mergeGeometries(fork).translate(-0.018, 0, 0), mergeGeometries(knife).translate(0.018, 0, 0)];
   }
+  for (const geo of cutleryGeo) g.add(new THREE.Mesh(geo, mat));
   return g;
 }
 
@@ -467,7 +563,25 @@ export function buildCanteen(scene, renderer) {
   const ft = floorTexture();
   ft.repeat.set(W / 2.4, D / 2.4);
   ft.anisotropy = maxAniso;
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), std(0xffffff, 0.42, { map: ft, envMapIntensity: 0.55 }));
+  // Geboend vinyl: spiegelt de ramen en de panelen, op looproutes wat doffer; voegen in reliëf.
+  const wear = tileNoise(256, 4, 5, rand);
+  const fr = dataTexture(256, (i) => 0.26 + (wear[i] - 0.5) * 0.55);
+  fr.repeat.set(W / 4.8, D / 4.8);
+  const fn = relief(256, 256, (g, w, hh) => {
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, w, hh);
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, w, 2);
+    g.fillRect(0, 0, 2, hh);
+  }, 0.8);
+  fn.repeat.set(W / 0.6, D / 0.6);
+  fn.anisotropy = maxAniso;
+  const mFloor = roomReflection(std(0xffffff, 1, { map: ft, roughnessMap: fr, normalMap: fn, envMapIntensity: 0.65 }), {
+    pos: CANTEEN_PROBE,
+    min: new THREE.Vector3(x0, 0, z0),
+    max: new THREE.Vector3(x1, h, z1),
+  });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), mFloor);
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(cx, 0, cz);
   floor.receiveShadow = true;
@@ -475,7 +589,17 @@ export function buildCanteen(scene, renderer) {
 
   const ct = ceilingTexture();
   ct.repeat.set(W / 0.6, D / 0.6);
-  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W, D), std(0xffffff, 0.9, { map: ct }));
+  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W, D), std(0xffffff, 0.9, {
+    map: ct,
+    normalMap: relief(128, 128, (g, w, hh) => {
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, w, hh);
+      g.fillStyle = '#000';
+      g.fillRect(0, 0, w, 4);
+      g.fillRect(0, 0, 4, hh);
+    }, 1),
+  }));
+  ceil.material.normalMap.repeat.copy(ct.repeat);
   ceil.rotation.x = Math.PI / 2;
   ceil.position.set(cx, h, cz);
   ceil.castShadow = true;
@@ -495,7 +619,12 @@ export function buildCanteen(scene, renderer) {
 
   // ---------- Muren ----------
   const wt = wallTexture();
-  const mWall = std(0xffffff, 0.88, { map: wt });
+  const plaster = tileNoise(256, 32, 3, rand);
+  const mWall = std(0xffffff, 0.85, {
+    map: wt,
+    normalMap: relief(256, 256, (g) => g.drawImage(dataTexture(256, (i) => plaster[i]).image, 0, 0), 0.7),
+  });
+  mWall.normalMap.repeat.set(5, 2);
   const mWainscot = std(0x2e6a70, 0.6); // lambrisering in bedrijfskleur
   const mStripe = std(0xf2c500, 0.5);
   const box = (w, hh, d, x, y, z, mat, cast = true) => {
@@ -537,7 +666,7 @@ export function buildCanteen(scene, renderer) {
     box(0.22, 0.03, WIN.w + 0.1, x0 + 0.06, WIN.sill, c, mats.white);
   }
   // Uitzicht.
-  const outside = new THREE.Mesh(new THREE.PlaneGeometry(36, 9), new THREE.MeshBasicMaterial({ map: outsideTexture(), color: 0xf0f0f0, fog: false }));
+  const outside = new THREE.Mesh(new THREE.PlaneGeometry(36, 9), new THREE.MeshBasicMaterial({ map: outsideTexture(), color: new THREE.Color(1.35, 1.35, 1.35), fog: false }));
   outside.rotation.y = Math.PI / 2;
   outside.position.set(x0 - 9, 1.2 + 9 * (0.62 - 0.5), cz);
   world.add(outside);
@@ -679,6 +808,7 @@ export function buildCanteen(scene, renderer) {
     food.position.set(-1.6 + i * 0.6, 0.985, -0.05);
     counter.add(food);
   }
+  mergeStatic(counter);
   // Menubord boven de toonbank.
   const menu = new THREE.Mesh(
     new THREE.PlaneGeometry(1.6, 0.6),
@@ -708,25 +838,41 @@ export function buildCanteen(scene, renderer) {
   const fridge = new THREE.Group();
   fridge.position.set(2.45, 0, z0 + 0.36);
   world.add(fridge);
-  const fBody = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.95, 0.66), std(0xe9ebec, 0.35, { metalness: 0.3 }));
-  fBody.position.y = 0.975;
-  fBody.castShadow = true;
-  fridge.add(fBody);
-  const fIn = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 1.55), new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xf4f8ff, emissiveIntensity: 0.9 }));
-  fIn.position.set(0, 1.05, 0.332);
+  // Kast van losse panelen, zodat je door de deur echt naar binnen kijkt.
+  const mFridge = std(0xd9dcde, 0.35, { metalness: 0.1 });
+  for (const [w, hh, d, x, y, z] of [[0.04, 1.95, 0.66, -0.34, 0.975, 0], [0.04, 1.95, 0.66, 0.34, 0.975, 0], [0.64, 0.2, 0.66, 0, 1.85, 0], [0.64, 0.24, 0.66, 0, 0.12, 0], [0.64, 1.95, 0.04, 0, 0.975, -0.31]]) {
+    const p = new THREE.Mesh(new THREE.BoxGeometry(w, hh, d), mFridge);
+    p.position.set(x, y, z);
+    p.castShadow = true;
+    fridge.add(p);
+  }
+  const fIn = new THREE.Mesh(new THREE.PlaneGeometry(0.64, 1.52), new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xeaf3ff, emissiveIntensity: 0.55 }));
+  fIn.position.set(0, 0.99, -0.28);
   fridge.add(fIn);
-  // Blikjes en flesjes op vier planken (één getekende vorm, 24 keer).
-  const drinkCols = [0xd02525, 0x2f8fd0, 0xf0a020, 0x3aa35a, 0xe8e8e8];
-  const drinks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.028, 0.028, 0.15, 10), std(0xffffff, 0.35), 24);
+  // Blikjes en flesjes op vier planken, drie rijen diep.
+  const drinkCols = [0xc42222, 0x2a7fc0, 0xe8931a, 0x33924f, 0xd9d9d9, 0x5a2f82];
+  const N_DRINK = 4 * 7 * 3;
+  const drinks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.031, 0.031, 1, 14), std(0xffffff, 0.3, { emissive: 0x303236 }), N_DRINK);
   const dm = new THREE.Matrix4();
   const dc = new THREE.Color();
-  for (let i = 0; i < 24; i++) {
-    const sh = Math.floor(i / 6);
-    const k = i % 6;
-    drinks.setMatrixAt(i, dm.makeTranslation(-0.24 + k * 0.095, 0.42 + sh * 0.38, 0.3));
-    drinks.setColorAt(i, dc.setHex(drinkCols[(k + sh) % 5]));
+  for (let i = 0; i < N_DRINK; i++) {
+    const sh = Math.floor(i / 21);
+    const k = i % 7;
+    const row = Math.floor((i % 21) / 7);
+    const tall = sh % 2 ? 0.22 : 0.125; // flesjes en blikjes om en om
+    drinks.setMatrixAt(i, dm.makeScale(1, tall, 1).setPosition(-0.255 + k * 0.085, 0.262 + sh * 0.37 + tall / 2, 0.24 - row * 0.09));
+    drinks.setColorAt(i, dc.setHex(drinkCols[(Math.floor(k / 2) + sh * 2) % 6]));
   }
   fridge.add(drinks);
+  for (let i = 1; i < 4; i++) {
+    const sh = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.012, 0.56), mats.chrome);
+    sh.position.set(0, 0.255 + i * 0.37, 0);
+    fridge.add(sh);
+  }
+  const fHandle = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.6, 0.03), mats.steel);
+  fHandle.position.set(-0.3, 1.1, 0.355);
+  fridge.add(fHandle);
+  mergeStatic(fridge);
   const fGlass = new THREE.Mesh(new THREE.PlaneGeometry(0.66, 1.7), mGlass);
   fGlass.position.set(0, 1.05, 0.334);
   fridge.add(fGlass);
@@ -1060,9 +1206,9 @@ export function buildCanteen(scene, renderer) {
 // Licht in de kantine: zon door de ramen (links), plafondlampen en een zacht hemellicht.
 export function canteenLights(scene) {
   scene.background = new THREE.Color(0xd8dde0);
-  const hemi = new THREE.HemisphereLight(0xeef0f2, 0x6b6358, 0.42);
+  const hemi = new THREE.HemisphereLight(0xeef0f2, 0x6b6358, 0.22);
   scene.add(hemi);
-  const sun = new THREE.DirectionalLight(0xfff0d8, 3.2);
+  const sun = new THREE.DirectionalLight(0xfff0d8, 2.8);
   sun.position.set(-15, 8.5, -3.5);
   sun.target.position.set(0, 0, -1.2);
   sun.castShadow = true;
@@ -1080,7 +1226,7 @@ export function canteenLights(scene) {
   scene.add(sun, sun.target);
   // Plafondverlichting: warmwit, zonder schaduwkaart (die komt van de zon).
   for (const [x, z, i] of [[-3.6, -2.1, 3], [0, -2.1, 3.6], [3.6, -2.1, 3], [0, 0.9, 2.4], [0, -5.1, 3], [-3.6, -5.1, 2.4], [3.6, -5.1, 2.4]]) {
-    const l = new THREE.PointLight(0xfff3e4, i, 0, 2);
+    const l = new THREE.PointLight(0xfff3e4, i * 0.85, 0, 2);
     l.position.set(x, ROOM.h - 0.25, z);
     scene.add(l);
   }

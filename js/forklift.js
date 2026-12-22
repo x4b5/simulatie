@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeStatic } from './gfx.js';
 
 // Elektrische heftruck met zwaailamp, blauwe waarschuwingsspot,
 // remduik en een eenvoudige rijregeling (vooruit en achteruit).
@@ -63,11 +64,11 @@ export class Forklift {
     this.body = new THREE.Group();
     this.root.add(this.body);
 
-    const mPaint = std(color, 0.42, { metalness: 0.15 });
-    const mDark = std(0x2a2d33, 0.55, { metalness: 0.3 });
-    const mBlack = std(0x111214, 0.85);
-    const mSteel = std(0x8a9097, 0.35, { metalness: 0.75 });
-    const mSeat = std(0x1b1c1f, 0.7);
+    const mPaint = std(color, 0.34, { metalness: 0.05, envMapIntensity: 1.1 });
+    const mDark = std(0x3b4047, 0.5, { metalness: 0.15 });
+    const mBlack = std(0x1e2023, 0.8);
+    const mSteel = std(0x9aa1a8, 0.36, { metalness: 0.7 });
+    const mSeat = std(0x26282c, 0.62);
     const mGlass = std(0xffffff, 0.2, { emissive: 0xfff4d6, emissiveIntensity: 2.0 });
 
     // Chassis en contragewicht.
@@ -136,6 +137,20 @@ export class Forklift {
       fork.castShadow = true;
     }
 
+    // Hefcilinder met glimmende stang, twee kettingen en slangen midden in de mast.
+    add(this.mast, new THREE.CylinderGeometry(0.035, 0.035, 1.15, 14), mDark, 0, 0.62, -0.02);
+    add(this.mast, new THREE.CylinderGeometry(0.018, 0.018, 1.1, 12), mSteel, 0, 1.72, -0.02);
+    for (const s of [1, -1]) {
+      add(this.mast, new THREE.BoxGeometry(0.022, 1.75, 0.012), mSteel, 0.09 * s, 1.4, 0.05, false);
+      add(this.mast, new THREE.CylinderGeometry(0.009, 0.009, 2.0, 6), mBlack, 0.17 * s, 1.25, 0.02, false);
+    }
+    // Zwart-gele rand op het vorkenbord.
+    const edge = new THREE.Mesh(new THREE.PlaneGeometry(0.88, 0.07), new THREE.MeshStandardMaterial({ map: stripeTexture(), roughness: 0.5 }));
+    edge.position.set(0, 0.41, 0.032);
+    carriage.add(edge);
+    // Achterlichten.
+    for (const s of [1, -1]) add(this.body, new THREE.BoxGeometry(0.1, 0.05, 0.03), std(0xb3121a, 0.3, { emissive: 0xff1a1a, emissiveIntensity: 0.6 }), 0.42 * s, 0.98, -1.115, false);
+
     // Wielen.
     this.wheels = [];
     const tyre = new THREE.CylinderGeometry(1, 1, 1, 22);
@@ -145,6 +160,14 @@ export class Forklift {
       wg.position.set(x, r, z);
       const t = add(wg, tyre, mBlack, 0, 0, 0);
       t.scale.set(w, r, r);
+      // Donkere velgrand en vijf wielmoeren, zodat je het wiel ziet draaien.
+      const rim = add(wg, tyre, mDark, Math.sign(x) * (w / 2 + 0.001), 0, 0, false);
+      rim.scale.set(0.012, r * 0.68, r * 0.68);
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        const nut = add(wg, tyre, mBlack, Math.sign(x) * (w / 2 + 0.014), Math.cos(a) * r * 0.32, Math.sin(a) * r * 0.32, false);
+        nut.scale.set(0.012, 0.016, 0.016);
+      }
       const hub = add(wg, tyre, mSteel, Math.sign(x) * (w / 2 + 0.002), 0, 0, false);
       hub.scale.set(0.02, r * 0.55, r * 0.55);
       this.root.add(wg);
@@ -171,6 +194,11 @@ export class Forklift {
       this.body.add(this.spot, this.spotTarget);
       this.spot.target = this.spotTarget;
     }
+
+    // Vaste onderdelen samenvoegen; de mast, de wielen en de zwaailamp blijven los.
+    mergeStatic(this.mast);
+    mergeStatic(this.body, [this.mast, this.beaconMesh]);
+    for (const w of this.wheels) mergeStatic(w.g);
 
     this.root.traverse((n) => {
       if (n.isMesh) n.userData.forklift = this;

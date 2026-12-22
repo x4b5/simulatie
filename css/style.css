@@ -55,8 +55,8 @@ button, select { font: inherit; color: inherit; }
   transition: filter 0.9s ease;
 }
 #scene:active { cursor: grabbing; }
-body[data-phase="choice"] #scene { filter: saturate(0.3) contrast(1.05); }
-body[data-phase="reflect"] #scene { filter: saturate(0.55); }
+body[data-phase="choice"] #scene { filter: saturate(0.62); }
+body[data-phase="reflect"] #scene { filter: saturate(0.8); }
 
 .vignette {
   position: fixed; inset: 0; pointer-events: none;
